@@ -2,11 +2,9 @@ name: game-review-radar
 
 x-runtime: &runtime
   image: game-review-radar:local
-  build: .
-  env_file: ${RUNTIME_ENV_FILE:-.env}
-  environment:
+  pull_policy: never
+  environment: &database
     DATABASE_URL: postgresql+psycopg://radar:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/radar
-    TRANSCRIPTS_DIR: /transcripts
 
 services:
   postgres:
@@ -26,6 +24,7 @@ services:
 
   migrate:
     <<: *runtime
+    build: .
     command: ["alembic", "upgrade", "head"]
     depends_on:
       postgres:
@@ -33,6 +32,11 @@ services:
 
   web:
     <<: *runtime
+    environment:
+      <<: *database
+      METACRITIC_ENABLED: ${METACRITIC_ENABLED:-false}
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
+      CATALOG_TIMEZONE: ${CATALOG_TIMEZONE:-Europe/Moscow}
     restart: unless-stopped
     depends_on:
       migrate:
@@ -45,6 +49,11 @@ services:
 
   worker:
     <<: *runtime
+    environment:
+      <<: *database
+      METACRITIC_ENABLED: ${METACRITIC_ENABLED:-false}
+      CATALOG_TIMEZONE: ${CATALOG_TIMEZONE:-Europe/Moscow}
+      VIDEO_DISCOVERY_ENABLED: ${YOUTUBE_API_KEY:+true}
     restart: unless-stopped
     command: ["python", "-m", "game_review_radar.worker", "--role", "ingestion"]
     depends_on:
@@ -52,6 +61,15 @@ services:
         condition: service_completed_successfully
   enrichment:
     <<: *runtime
+    environment:
+      <<: *database
+      METACRITIC_ENABLED: ${METACRITIC_ENABLED:-false}
+      YANDEX_FOLDER_ID: ${YANDEX_FOLDER_ID:-}
+      YANDEX_API_KEY: ${YANDEX_API_KEY:-}
+      YANDEX_MODEL: ${YANDEX_MODEL:-yandexgpt-lite/latest}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      YOUTUBE_DAILY_SEARCHES: ${YOUTUBE_DAILY_SEARCHES:-100}
+      TRANSCRIPTS_DIR: /transcripts
     restart: unless-stopped
     command: ["python", "-m", "game_review_radar.worker", "--role", "enrichment"]
     depends_on:

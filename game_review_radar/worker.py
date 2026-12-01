@@ -155,7 +155,7 @@ class Worker:
             item = session.get(Candidate, candidate.id)
             if item is None:
                 return
-            save_game(session, data, _now(), video=self.youtube is not None)
+            save_game(session, data, _now(), video=self.config.video_discovery_enabled)
             item.status = "saved"
             item.error = None
             session.flush()

@@ -24,6 +24,11 @@ class Settings:
         default_factory=lambda: getenv("YANDEX_MODEL", "yandexgpt-lite/latest")
     )
     youtube_api_key: str = field(default_factory=lambda: getenv("YOUTUBE_API_KEY", ""), repr=False)
+    video_discovery_enabled: bool = field(
+        default_factory=lambda: (
+            getenv("VIDEO_DISCOVERY_ENABLED") == "true" or bool(getenv("YOUTUBE_API_KEY"))
+        )
+    )
     operator_token: str = field(default_factory=lambda: getenv("OPERATOR_TOKEN", ""), repr=False)
     transcripts_dir: str = field(default_factory=lambda: getenv("TRANSCRIPTS_DIR", "./transcripts"))
     youtube_search_quota: int = field(
