@@ -1,3 +1,7 @@
+{
+  default_sni {$SITE_ADDRESS}
+}
+
 {$SITE_ADDRESS} {
   tls {
     issuer acme {
