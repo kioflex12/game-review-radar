@@ -1,5 +1,6 @@
 import json
 import re
+import ssl
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -265,8 +266,17 @@ class Metacritic:
         self._last_request = monotonic()
         try:
             response = self.http.get(path, params=params)
-        except httpx.RequestError:
-            raise SourceError("Metacritic connection failed") from None
+        except httpx.ConnectTimeout:
+            raise SourceError("Metacritic: истекло время установки соединения.") from None
+        except httpx.TimeoutException:
+            raise SourceError("Metacritic: истекло время ожидания ответа.") from None
+        except httpx.RequestError as error:
+            cause: BaseException | None = error
+            while cause is not None:
+                if isinstance(cause, ssl.SSLCertVerificationError):
+                    raise SourceError("Metacritic: не удалось проверить TLS-сертификат.") from None
+                cause = cause.__cause__
+            raise SourceError("Metacritic: сетевая ошибка при получении страницы.") from None
         if response.status_code != 200:
             status = response.status_code
             raise SourceError(

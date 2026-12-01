@@ -14,6 +14,7 @@ ENRICHMENT_LOCK = 7811503
 VIDEO_LOCK = 7811504
 ACTIVE_RUNS = ("queued", "running")
 MAX_ATTEMPTS = 3
+IMPORT_START_ATTEMPTS = 6
 
 
 def enqueue(session: Session, now: datetime, *, scheduled: bool) -> tuple[Run, bool]:
@@ -96,7 +97,9 @@ def next_candidate(session: Session, run_id: int, now: datetime) -> Candidate | 
 def retry_or_fail(item: Candidate | Enrichment | Run, now: datetime, error: SourceError) -> None:
     item.attempts += 1
     item.error = str(error)
-    if error.retryable and item.attempts < MAX_ATTEMPTS:
+    starting_import = isinstance(item, Run) and item.source is None
+    limit = IMPORT_START_ATTEMPTS if starting_import else MAX_ATTEMPTS
+    if error.retryable and item.attempts < limit:
         delay = error.retry_after if error.retry_after is not None else 10 * (2**item.attempts)
         item.status = "queued"
         item.available_at = now + timedelta(seconds=max(1, delay))
@@ -222,6 +225,10 @@ def run_snapshot(session: Session, limit: int = 12) -> dict:
                 "status": run.status,
                 "source": run.source,
                 "error": run.error,
+                "attempts": run.attempts,
+                "retry_at": run.available_at.isoformat()
+                if run.status == "queued" and run.attempts
+                else None,
                 "counts": counts.get(run.id, {}),
             }
             for run in runs

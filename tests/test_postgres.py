@@ -16,7 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from game_review_radar.config import settings
 from game_review_radar.db import Candidate, DayCursor, Enrichment, Game, Run, engine_for
 from game_review_radar.domain import GameData, Rating, Review, SourcePage
-from game_review_radar.queue import enqueue, prepare_run, save_game
+from game_review_radar.queue import enqueue, prepare_run, retry_or_fail, save_game
 from game_review_radar.selection import SourceError
 from game_review_radar.web import app, score_band
 from game_review_radar.worker import Worker
@@ -498,3 +498,14 @@ def test_review_worker_uses_the_captured_reviews_before_video(sessions):
 )
 def test_score_color_boundaries(score, scale, band):
     assert score_band(score, scale) == band
+
+def test_initial_import_retries_a_transient_source_failure_past_three_attempts(sessions):
+    with sessions.begin() as session:
+        run, _ = enqueue(session, NOW, scheduled=True)
+        for _ in range(3):
+            retry_or_fail(run, NOW, SourceError("Connection timed out"))
+        assert run.status == "queued" and run.available_at > NOW
+        assert run.source is None and run.finished_at is None
+        for _ in range(3):
+            retry_or_fail(run, NOW, SourceError("Connection timed out"))
+        assert run.status == "failed" and run.finished_at == NOW

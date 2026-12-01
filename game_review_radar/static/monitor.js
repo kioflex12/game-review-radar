@@ -60,10 +60,17 @@ stream.onmessage = ({ data }) => {
   runs.replaceChildren();
   if (!snapshot.runs.length) insertRow(runs, ["Пока нет запусков."]).cells[0].colSpan = 8;
   for (const run of snapshot.runs) {
+    const error = run.error === "Metacritic connection failed"
+      ? "Сетевая ошибка при соединении с Metacritic." : run.error;
+    const comment = [
+      error,
+      run.attempts ? "Неудачных попыток: " + run.attempts : null,
+      run.retry_at ? "Следующая попытка " + timestamp(run.retry_at) : null,
+    ].filter(Boolean).join(" ");
     insertRow(runs, [
       "#" + run.id + (run.trigger === "manual" ? " · по команде оператора" : " · по расписанию"),
       timestamp(run.time), sources[run.source] ?? "—", runStatuses[run.status] ?? run.status,
-      run.counts.queued ?? 0, run.counts.saved ?? 0, run.counts.failed ?? 0, run.error ?? "—",
+      run.counts.queued ?? 0, run.counts.saved ?? 0, run.counts.failed ?? 0, comment || "—",
     ]);
   }
 };
