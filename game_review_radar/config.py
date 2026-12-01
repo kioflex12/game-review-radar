@@ -35,6 +35,15 @@ class Settings:
         default_factory=lambda: int(getenv("YOUTUBE_DAILY_SEARCHES", "100"))
     )
 
+    supadata_api_key: str = field(
+        default_factory=lambda: getenv("SUPADATA_API_KEY", "").strip(), repr=False
+    )
+    supadata_video_ids: frozenset[str] = field(
+        default_factory=lambda: frozenset(
+            getenv("SUPADATA_VIDEO_IDS", "").replace(",", " ").split()
+        )
+    )
+
 
 @lru_cache
 def settings() -> Settings:

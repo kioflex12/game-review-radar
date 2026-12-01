@@ -69,6 +69,13 @@
       <p><a href="{{ video.result.url }}" rel="noreferrer">{{ video.result.title }} ↗</a></p>
       <p class="muted">{{ video.result.view_count }} просмотров на момент поиска</p>
       {% if video.result.summary %}
+        {% if video.result.transcript_excerpt %}
+          {% set excerpt = video.result.transcript_excerpt %}
+          <p class="muted small">Вывод по фрагменту
+            <a href="{{ video.result.url }}&amp;t={{ excerpt.start | int }}s">{{ excerpt.start | int // 60 }}:{{ '%02d' | format(excerpt.start | int % 60) }}</a>
+            – {{ excerpt.end | int // 60 }}:{{ '%02d' | format(excerpt.end | int % 60) }}.
+          </p>
+        {% endif %}
         <p>{{ video.result.summary.conclusion }}</p>
         <ul>{% for content, time in video.result.summary.highlights %}
           <li>{% if time is not none %}<a href="{{ video.result.url }}&amp;t={{ time | int }}s">{{ time | int // 60 }}:{{ '%02d' | format(time | int % 60) }}</a> {% endif %}{{ content }}</li>

@@ -5,6 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
@@ -362,3 +363,77 @@ def test_video_reuses_selected_video_until_the_transcript_is_ready(sessions, tmp
         job = session.get(Enrichment, ("alpha", "video"))
         assert job.status == "completed" and youtube.calls == 1
         assert job.result["summary"]["conclusion"] == "Понравились головоломки"
+
+
+def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch, tmp_path):
+    video_id = "testvideo01"
+    monkeypatch.setenv("SUPADATA_VIDEO_IDS", video_id)
+    monkeypatch.setenv("SUPADATA_API_KEY", "fixture-key")
+    monkeypatch.setenv("TRANSCRIPTS_DIR", str(tmp_path))
+    settings.cache_clear()
+    with sessions.begin() as session:
+        save_game(session, GameData("alpha", "Alpha", "Puzzle"), NOW, video=True)
+        for job in session.scalars(select(Enrichment).where(Enrichment.kind != "video")):
+            job.status = "empty"
+
+    calls = []
+
+    def provider(request):
+        calls.append(request)
+        if request.url.path == "/v1/transcript":
+            assert request.url.params["url"] == f"https://www.youtube.com/watch?v={video_id}"
+            assert request.url.params["mode"] == "auto"
+            return httpx.Response(202, json={"jobId": "provider-job"})
+        assert request.url.path == "/v1/transcript/provider-job"
+        if len(calls) == 2:
+            return httpx.Response(200, json={"status": "active"})
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "result": {
+                    "content": [
+                        {"text": "Late speech", "offset": 500_000, "duration": 2000},
+                        {"text": "I enjoyed the puzzles.", "offset": 2500, "duration": 2000},
+                    ]
+                },
+            },
+        )
+
+    class YouTube:
+        @staticmethod
+        def find_lets_play(title):
+            assert title == "Alpha"
+            return LetsPlay(video_id, "Alpha walkthrough", 42)
+
+    class Model:
+        @staticmethod
+        def video_summary(cues):
+            assert cues == [{"text": "I enjoyed the puzzles.", "start": 2.5, "end": 4.5}]
+            return {"conclusion": "Понравились головоломки", "highlights": [("Головоломки", 2.5)]}
+
+        @staticmethod
+        def close():
+            pass
+
+    for expected in ("awaiting_transcript", "awaiting_transcript", "completed"):
+        worker = Worker(sessions, settings())
+        worker.youtube = YouTube()
+        worker.ai = Model()
+        worker.supadata.http.close()
+        worker.supadata.http = httpx.Client(transport=httpx.MockTransport(provider))
+        try:
+            worker.enrich()
+        finally:
+            worker.close()
+        with sessions.begin() as session:
+            job = session.get(Enrichment, ("alpha", "video"))
+            assert job.status == expected and job.result["supadata_job"] == "provider-job"
+            job.available_at = NOW
+
+    assert len(calls) == 3
+    with TestClient(app) as client:
+        card = client.get("/games/alpha")
+        assert "Вывод по фрагменту" in card.text
+        assert f"v={video_id}&amp;t=2s" in card.text
+        assert "Понравились головоломки" in card.text

@@ -26,6 +26,7 @@ from .queue import (
     save_game,
 )
 from .selection import SourceError
+from .supadata import Supadata, UncertainSubmission
 from .transcripts import SpeechKit, TranscriptInputs
 from .yandex import AiStudio, fingerprint
 from .youtube import YouTubeApiError, YouTubeClient
@@ -59,6 +60,7 @@ class Worker:
         )
         self.speech = SpeechKit(config.yandex_api_key) if config.yandex_api_key else None
         self.transcripts = TranscriptInputs(config.transcripts_dir)
+        self.supadata = Supadata(config.supadata_api_key) if config.supadata_api_key else None
         self.youtube = (
             YouTubeClient(config.youtube_api_key, before_search=self.reserve_youtube_search)
             if config.youtube_api_key
@@ -71,6 +73,8 @@ class Worker:
             self.ai.close()
         if self.speech:
             self.speech.close()
+        if self.supadata:
+            self.supadata.close()
 
     def reserve_youtube_search(self) -> None:
         day = _now().astimezone(PACIFIC).date()
@@ -204,11 +208,11 @@ class Worker:
         input_hash: str | None = None,
         at: datetime | None = None,
         error: str | None = None,
-    ) -> None:
+    ) -> bool:
         with self.sessions.begin() as session:
             row = session.get(Enrichment, (job.slug, job.kind), with_for_update=True)
             if row is None or row.revision != job.revision:
-                return
+                return False
             row.status = status
             row.available_at = at or _now()
             row.error = error
@@ -217,6 +221,7 @@ class Worker:
                 row.updated_at = _now()
             if input_hash is not None:
                 row.input_hash = input_hash
+        return True
 
     def fail_job(self, job: Enrichment, error: SourceError) -> None:
         with self.sessions.begin() as session:
@@ -260,6 +265,7 @@ class Worker:
         if result.get("summary") and job.updated_at and _now() - job.updated_at < timedelta(days=7):
             self.update_job(job, "completed")
             return
+        previous = result
         if result.get("summary"):
             result = {}
         if "video_id" not in result:
@@ -273,30 +279,11 @@ class Worker:
                 self.update_job(job, "empty", result={"searched_at": _now().isoformat()})
                 return
             result = {**asdict(selected), "url": selected.url, "searched_at": _now().isoformat()}
+            if previous.get("transcript_excerpt") and selected.video_id == previous["video_id"]:
+                self.update_job(job, "completed", result={**previous, **result})
+                return
             # Persist the selected video before seeking its transcript or calling the model.
             self.update_job(job, "queued", result=result)
-        cues = self.transcripts.transcript(result["video_id"])
-        if cues is None and self.speech is not None:
-            if "speech_operation" in result:
-                cues = self.speech.result(result["speech_operation"])
-            else:
-                audio = self.transcripts.audio(result["video_id"])
-                if audio:
-                    result["speech_operation"] = self.speech.start(*audio)
-            if "speech_operation" in result and cues is None:
-                self.update_job(
-                    job, "awaiting_transcript", result=result, at=_now() + timedelta(seconds=45)
-                )
-                return
-        if not cues:
-            self.update_job(
-                job,
-                "awaiting_transcript",
-                result=result,
-                at=_now() + timedelta(minutes=15),
-                error="Нет доступной расшифровки выбранного ролика.",
-            )
-            return
         if self.ai is None:
             self.update_job(
                 job,
@@ -306,9 +293,86 @@ class Worker:
                 at=_now() + timedelta(minutes=15),
             )
             return
+        video_id = result["video_id"]
+        cues = self.transcripts.transcript(video_id)
+        if cues is None and self.speech is not None:
+            if "speech_operation" in result:
+                cues = self.speech.result(result["speech_operation"])
+            else:
+                audio = self.transcripts.audio(video_id)
+                if audio:
+                    result["speech_operation"] = self.speech.start(*audio)
+            if "speech_operation" in result and cues is None:
+                self.update_job(
+                    job, "awaiting_transcript", result=result, at=_now() + timedelta(seconds=45)
+                )
+                return
+        if cues is None and self.supadata and video_id in self.config.supadata_video_ids:
+            cues = self.supadata_excerpt(job, result, self.supadata)
+            if cues is None:
+                return
+            if not cues:
+                self.update_job(
+                    job, "empty", result=result, error="В первых пяти минутах нет речи."
+                )
+                return
+            result["transcript_excerpt"] = {
+                "start": cues[0]["start"],
+                "end": max(cue["end"] for cue in cues),
+            }
+        if not cues:
+            self.update_job(
+                job,
+                "awaiting_transcript",
+                result=result,
+                at=_now() + timedelta(minutes=15),
+                error="Нет доступной расшифровки выбранного ролика.",
+            )
+            return
         result["summary"] = self.ai.video_summary(cues)
         result.pop("speech_operation", None)
+        result.pop("supadata_cues", None)
+        result.pop("supadata_submitting", None)
         self.update_job(job, "completed", result=result)
+
+    def supadata_excerpt(
+        self, job: Enrichment, result: dict, client: Supadata
+    ) -> list[dict] | None:
+        if "supadata_cues" in result:
+            return result["supadata_cues"]
+        if "supadata_job" in result:
+            cues = client.result(result["supadata_job"])
+            if cues is None:
+                self.update_job(
+                    job, "awaiting_transcript", result=result, at=_now() + timedelta(seconds=45)
+                )
+            return cues
+        if result.get("supadata_submitting"):
+            raise SourceError(
+                "Проверьте отправленный запрос в Supadata. Повтор может списать кредиты.",
+                retryable=False,
+            )
+        result["supadata_submitting"] = True
+        if not self.update_job(job, "awaiting_transcript", result=result):
+            return None
+        try:
+            received = client.start(result["video_id"])
+        except UncertainSubmission as error:
+            raise SourceError(str(error), retryable=False) from None
+        except SourceError:
+            result.pop("supadata_submitting")
+            self.update_job(job, "queued", result=result)
+            raise
+        result.pop("supadata_submitting")
+        if isinstance(received, str):
+            result["supadata_job"] = received
+            self.update_job(
+                job, "awaiting_transcript", result=result, at=_now() + timedelta(seconds=45)
+            )
+            return None
+        result["supadata_cues"] = received
+        self.update_job(job, "queued", result=result)
+        return received
 
 
 def main() -> None:

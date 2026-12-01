@@ -69,6 +69,8 @@ services:
       YANDEX_MODEL: ${YANDEX_MODEL:-yandexgpt-lite/latest}
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
       YOUTUBE_DAILY_SEARCHES: ${YOUTUBE_DAILY_SEARCHES:-100}
+      SUPADATA_API_KEY: ${SUPADATA_API_KEY:-}
+      SUPADATA_VIDEO_IDS: ${SUPADATA_VIDEO_IDS:-}
       TRANSCRIPTS_DIR: /transcripts
     restart: unless-stopped
     command: ["python", "-m", "game_review_radar.worker", "--role", "enrichment"]
