@@ -23,11 +23,24 @@ app = FastAPI(title="Game Review Radar", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 templates = Jinja2Templates(directory=ROOT / "templates")
 SORTS = {
-    "metascore_desc": "Metascore ↓",
-    "metascore_asc": "Metascore ↑",
-    "userscore_desc": "Userscore ↓",
-    "userscore_asc": "Userscore ↑",
+    "metascore_desc": "Metascore по убыванию",
+    "metascore_asc": "Metascore по возрастанию",
+    "userscore_desc": "Userscore по убыванию",
+    "userscore_asc": "Userscore по возрастанию",
 }
+
+
+def score_band(score: float | None, scale: int) -> str:
+    if score is None:
+        return "missing"
+    if score >= 0.75 * scale:
+        return "positive"
+    if score >= 0.5 * scale:
+        return "mixed"
+    return "negative"
+
+
+templates.env.globals["score_band"] = score_band
 
 
 def database() -> Session:
@@ -50,6 +63,7 @@ def ready():
 
 
 @app.get("/")
+@app.get("/catalog/results", include_in_schema=False)
 def index(
     request: Request,
     q: str = Query("", max_length=120),
@@ -67,7 +81,7 @@ def index(
 
     return templates.TemplateResponse(
         request=request,
-        name="index.html",
+        name="catalog_results.html" if request.url.path == "/catalog/results" else "index.html",
         context={
             "games": games,
             "platforms": platforms,
@@ -97,10 +111,20 @@ def detail(request: Request, slug: str):
             for job in session.scalars(select(Enrichment).where(Enrichment.slug == slug))
         }
         related = similar_games(session, game)
+        headline_scores = []
+        for field in ("metascore", "userscore"):
+            rated = [rating for rating in game.ratings if getattr(rating, field) is not None]
+            best = max(rated, key=lambda rating: getattr(rating, field), default=None)
+            headline_scores.append((getattr(best, field), best.label) if best else (None, None))
     return templates.TemplateResponse(
         request=request,
         name="game.html",
-        context={"game": game, "summaries": summaries, "related": related},
+        context={
+            "game": game,
+            "summaries": summaries,
+            "related": related,
+            "headline_scores": headline_scores,
+        },
     )
 
 

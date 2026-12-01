@@ -1,32 +1,53 @@
 {% extends "base.html" %}
-{% block title %}Мониторинг · Game Review Radar{% endblock %}
+{% block title %}Мониторинг обработки · Game Review Radar{% endblock %}
 {% block body %}
-  <header class="page-head"><h1>Мониторинг</h1><p id="stream-state" aria-live="polite">Подключение к обновлениям…</p></header>
+  <header class="page-head">
+    <h1>Мониторинг обработки</h1>
+    <p>Состояние компонентов, очередей и запусков импорта Metacritic.</p>
+    <p id="stream-state" class="connection-state" role="status">Подключение к обновлениям…</p>
+  </header>
   <div class="monitor-grid">
     <section class="panel section">
-      <h2>Воркер</h2>
-      <p id="worker-state" class="muted" aria-live="polite">Пока нет данных</p>
-      <p id="worker-activity"></p>
-      <h3>Обработка отзывов и видео</h3>
-      <ul id="enrichment"></ul>
+      <h2>Компоненты сервиса</h2>
+      <ul class="worker-status" id="workers"><li>Ожидание данных о компонентах.</li></ul>
     </section>
-    {% if operator_enabled %}
-      <section class="panel section">
-        <h2>Ручной обход</h2>
+    <section class="panel section">
+      <h2>Запуск импорта вручную</h2>
+      <p class="muted">Добавляет внеплановый запуск импорта до 20 ещё не обработанных за день игр. Если импорт уже запланирован или выполняется, сервис вернёт его номер.</p>
+      {% if operator_enabled %}
         <form id="run-form">
           <label>Ключ оператора<input type="password" name="token" autocomplete="off" required></label>
-          <button type="submit">Запустить обход</button>
-          <p id="run-result" class="muted" aria-live="polite"></p>
+          <button type="submit">Запустить импорт</button>
+          <p id="run-result" class="muted" role="status"></p>
         </form>
-      </section>
-    {% endif %}
+      {% else %}
+        <p class="muted">Запуск по команде оператора отключён.</p>
+      {% endif %}
+    </section>
   </div>
   <section class="panel section">
-    <h2>Последние запуски</h2>
+    <h2>Очереди обработки</h2>
     <div class="table-wrap">
-      <table>
-        <thead><tr><th>Запуск</th><th>Время</th><th>Статус</th><th>Ожидают</th><th>Сохранено</th><th>Ошибки</th><th>Комментарий</th></tr></thead>
-        <tbody id="runs"><tr><td colspan="7">Пока нет запусков.</td></tr></tbody>
+      <table class="monitor-table">
+        <thead><tr><th scope="col">Процесс</th><th scope="col">В очереди</th><th scope="col">Завершено</th><th scope="col">Нет данных</th><th scope="col">Запланирован повтор</th><th scope="col">Ожидает расшифровку</th><th scope="col">Ошибки</th></tr></thead>
+        <tbody id="enrichment"><tr><td colspan="7">Ожидание данных об очередях.</td></tr></tbody>
+      </table>
+    </div>
+    <p class="muted small">«Нет данных» означает, что источник не вернул подходящий материал. «Запланирован повтор» означает временную задержку, например до обновления квоты YouTube. «Ожидает расшифровку» означает, что ролик уже выбран.</p>
+    <div class="table-wrap" id="holds-wrap" hidden>
+      <table class="monitor-table">
+        <caption>Причины ожидания и время следующей проверки</caption>
+        <thead><tr><th scope="col">Процесс</th><th scope="col">Причина</th><th scope="col">Задач</th><th scope="col">Следующая проверка</th></tr></thead>
+        <tbody id="holds"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel section">
+    <h2>Последние запуски импорта</h2>
+    <div class="table-wrap">
+      <table class="monitor-table">
+        <thead><tr><th scope="col">Запуск</th><th scope="col">Время</th><th scope="col">Источник</th><th scope="col">Статус</th><th scope="col">В очереди</th><th scope="col">Сохранено</th><th scope="col">Ошибки</th><th scope="col">Комментарий</th></tr></thead>
+        <tbody id="runs"><tr><td colspan="8">Пока нет запусков.</td></tr></tbody>
       </table>
     </div>
   </section>

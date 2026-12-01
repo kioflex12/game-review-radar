@@ -1,50 +1,70 @@
 "use strict";
 
-const statusNames = {
-  queued: "В очереди", running: "Обработка", completed: "Завершён",
-  partial: "Завершён с замечаниями", failed: "Ошибка", deferred: "Отложено",
-  empty: "Нет данных", awaiting_transcript: "Ожидает расшифровку",
+const runStatuses = {
+  queued: "В очереди", running: "Выполняется", completed: "Завершён",
+  partial: "Завершён частично", failed: "Ошибка",
 };
-const streamState = document.querySelector("#stream-state");
-const stream = new EventSource("/api/events");
+const sources = { new_releases: "Metacritic / New Releases", see_all: "Metacritic / See All" };
+const processes = { critics: "Анализ отзывов критиков", players: "Анализ отзывов игроков", video: "Поиск и обработка видео" };
+const queueStatuses = ["queued", "completed", "empty", "deferred", "awaiting_transcript", "failed"];
 const setText = (selector, value) => { document.querySelector(selector).textContent = value; };
+const timestamp = (value) => new Date(value).toLocaleString("ru-RU", { timeZoneName: "short" });
 
-stream.onopen = () => { streamState.textContent = "Обновления подключены"; };
-stream.onerror = () => { streamState.textContent = "Связь прервалась. Переподключение…"; };
+function insertRow(body, values) {
+  const row = body.insertRow();
+  for (const value of values) row.insertCell().textContent = value;
+  return row;
+}
+
+function activityText(activity) {
+  const [kind, slug] = activity.split(": ", 2);
+  if (processes[kind] && slug) return processes[kind] + " · " + slug;
+  if (activity.startsWith("Обход #")) return activity.replace("Обход", "Импорт");
+  return activity;
+}
+
+const stream = new EventSource("/api/events");
+stream.onopen = () => setText("#stream-state", "Обновления подключены");
+stream.onerror = () => setText("#stream-state", "Соединение прервано. Выполняется переподключение.");
 stream.onmessage = ({ data }) => {
   const snapshot = JSON.parse(data);
-  const workers = snapshot.workers;
-  setText("#worker-state", workers.length ? workers.map((worker) =>
-    worker.name + ": " + (worker.online ? "на связи" : "нет сигнала")).join(" · ") : "Нет сигнала");
-  setText("#worker-activity", workers.length ? workers.map((worker) => worker.activity).join(" · ")
-    : "Воркеры ещё не отправили статус.");
+  const workers = document.querySelector("#workers");
+  workers.replaceChildren();
+  if (!snapshot.workers.length) {
+    workers.append(Object.assign(document.createElement("li"), { textContent: "Данных о состоянии компонентов пока нет." }));
+  }
+  for (const worker of snapshot.workers) {
+    const item = document.createElement("li");
+    const header = document.createElement("strong");
+    header.textContent = worker.name + (worker.online ? " — работает" : " — нет свежего сигнала");
+    const details = document.createElement("span");
+    details.textContent = activityText(worker.activity) + " · Последний сигнал " + timestamp(worker.heartbeat);
+    item.append(header, details);
+    workers.append(item);
+  }
+
   const enrichment = document.querySelector("#enrichment");
   enrichment.replaceChildren();
-  for (const [status, count] of Object.entries(snapshot.enrichment)) {
-    const item = document.createElement("li");
-    item.textContent = (statusNames[status] ?? status) + ": " + count;
-    enrichment.append(item);
+  for (const [kind, name] of Object.entries(processes)) {
+    const counts = snapshot.enrichment_by_kind[kind] ?? {};
+    insertRow(enrichment, [name, ...queueStatuses.map((status) => counts[status] ?? 0)]);
   }
-  const body = document.querySelector("#runs");
-  body.replaceChildren();
-  if (!snapshot.runs.length) {
-    const cell = body.insertRow().insertCell();
-    cell.colSpan = 7;
-    cell.textContent = "Пока нет запусков.";
+  const holds = document.querySelector("#holds");
+  holds.replaceChildren();
+  document.querySelector("#holds-wrap").hidden = !snapshot.enrichment_holds.length;
+  for (const hold of snapshot.enrichment_holds) {
+    const reason = hold.reason || (hold.status === "awaiting_transcript" ? "Ожидается результат распознавания речи" : "Временная задержка обработки");
+    insertRow(holds, [processes[hold.kind] ?? hold.kind, reason, hold.count, timestamp(hold.retry_at)]);
   }
+  const runs = document.querySelector("#runs");
+  runs.replaceChildren();
+  if (!snapshot.runs.length) insertRow(runs, ["Пока нет запусков."]).cells[0].colSpan = 8;
   for (const run of snapshot.runs) {
-    const row = body.insertRow();
-    const counts = run.counts;
-    const values = [
-      "#" + run.id,
-      new Date(run.time).toLocaleString("ru-RU"),
-      statusNames[run.status] ?? run.status,
-      counts.queued ?? 0,
-      counts.saved ?? 0,
-      counts.failed ?? 0,
-      run.error ?? "—",
-    ];
-    for (const value of values) row.insertCell().textContent = value;
+    insertRow(runs, [
+      "#" + run.id + (run.trigger === "manual" ? " · по команде оператора" : " · по расписанию"),
+      timestamp(run.time), sources[run.source] ?? "—", runStatuses[run.status] ?? run.status,
+      run.counts.queued ?? 0, run.counts.saved ?? 0, run.counts.failed ?? 0, run.error ?? "—",
+    ]);
   }
 };
 
@@ -57,16 +77,16 @@ if (form) {
     try {
       const response = await fetch("/api/runs", {
         method: "POST",
-        headers: {"X-Operator-Token": new FormData(form).get("token")},
+        headers: { "X-Operator-Token": new FormData(form).get("token") },
         credentials: "same-origin",
       });
       const result = await response.json();
       setText("#run-result", response.ok
-        ? (result.created ? "Обход #" + result.run_id + " поставлен в очередь."
-          : "Обход #" + result.run_id + " уже в очереди или выполняется.")
-        : result.detail ?? "Запуск не удался.");
+        ? (result.created ? "Импорт #" + result.run_id + " поставлен в очередь."
+          : "Импорт #" + result.run_id + " уже в очереди или выполняется.")
+        : result.detail ?? "Не удалось запустить импорт.");
     } catch {
-      setText("#run-result", "Запуск не удался. Проверьте соединение.");
+      setText("#run-result", "Не удалось запустить импорт. Проверьте соединение.");
     } finally {
       button.disabled = false;
     }

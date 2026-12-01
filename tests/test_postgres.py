@@ -1,4 +1,5 @@
 import os
+import re
 import socket
 import threading
 import time
@@ -17,7 +18,7 @@ from game_review_radar.db import Candidate, DayCursor, Enrichment, Game, Run, en
 from game_review_radar.domain import GameData, Rating, Review, SourcePage
 from game_review_radar.queue import enqueue, prepare_run, save_game
 from game_review_radar.selection import SourceError
-from game_review_radar.web import app
+from game_review_radar.web import app, score_band
 from game_review_radar.worker import Worker
 from game_review_radar.youtube import LetsPlay
 
@@ -144,6 +145,11 @@ def test_upsert_and_catalog_filters_use_the_selected_platform(sessions):
         assert ">Alpha</a>" in search.text and ">Beta</a>" not in search.text
         card = client.get("/games/alpha")
         assert "Оценки по платформам" in card.text and "74" in card.text
+        assert "Наивысшая оценка · PS5" in card.text
+        assert "score-mixed" in card.text and "score-positive" in card.text
+        results = client.get("/catalog/results?q=alpha")
+        assert "Alpha" in results.text and "Beta" not in results.text
+        assert "catalog-filters" not in results.text
         assert "/games/beta" in card.text
         assert client.get("/monitor").status_code == 200
         assert client.post("/api/runs").status_code == 403
@@ -251,8 +257,13 @@ def test_chromium_catalog_and_manual_monitor(sessions):
             page.goto(url)
             page.get_by_role("searchbox", name="Название").fill("Alpha")
             page.get_by_label("Платформа").select_option("pc")
-            page.get_by_role("button", name="Найти").click()
             expect(page.locator(".card h2")).to_have_count(1)
+            expect(page.locator(".card h2")).to_have_text("Alpha")
+            expect(page).to_have_url(re.compile(r"q=Alpha"))
+            page.get_by_role("link", name="Сбросить").click()
+            expect(page.locator(".card h2")).to_have_count(2)
+            expect(page.get_by_role("searchbox", name="Название")).to_be_focused()
+            expect(page).to_have_url(url + "/")
             page.get_by_role("heading", name="Alpha").get_by_role("link").click()
             expect(page.get_by_role("heading", name="Оценки по платформам")).to_be_visible()
             page.get_by_role("link", name="Beta", exact=True).click()
@@ -260,7 +271,7 @@ def test_chromium_catalog_and_manual_monitor(sessions):
             page.get_by_role("link", name="Мониторинг").click()
             expect(page.get_by_text("Обновления подключены")).to_be_visible()
             page.get_by_label("Ключ оператора").fill("local-test-token")
-            page.get_by_role("button", name="Запустить обход").click()
+            page.get_by_role("button", name="Запустить импорт").click()
             expect(page.get_by_text("поставлен в очередь", exact=False)).to_be_visible()
             expect(page.locator("#runs").get_by_text("В очереди", exact=True)).to_be_visible()
             browser.close()
@@ -434,8 +445,10 @@ def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch,
     assert len(calls) == 3
     with TestClient(app) as client:
         card = client.get("/games/alpha")
-        assert "Вывод по фрагменту" in card.text
-        assert f"v={video_id}&amp;t=2s" in card.text
+        assert "Мнение автора летсплея" in card.text
+        assert f"https://www.youtube.com/watch?v={video_id}" in card.text
+        assert "&amp;t=" not in card.text
+        assert "Головоломки</li>" not in card.text
         assert "Понравились головоломки" in card.text
 
 
@@ -477,3 +490,11 @@ def test_review_worker_uses_the_captured_reviews_before_video(sessions):
         assert session.get(Enrichment, ("alpha", "critics")).status == "completed"
         assert session.get(Enrichment, ("alpha", "players")).status == "empty"
         assert session.get(Enrichment, ("alpha", "video")).status == "queued"
+
+@pytest.mark.parametrize(
+    ("score", "scale", "band"),
+    [(None, 100, "missing"), (49, 100, "negative"), (50, 100, "mixed"),
+     (74, 100, "mixed"), (75, 100, "positive"), (7.4, 10, "mixed"), (7.5, 10, "positive")],
+)
+def test_score_color_boundaries(score, scale, band):
+    assert score_band(score, scale) == band

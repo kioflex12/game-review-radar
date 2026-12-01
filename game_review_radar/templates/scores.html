@@ -1,0 +1,5 @@
+{% macro badge(score, scale, name) -%}
+  {% set band = score_band(score, scale) %}
+  {% set meanings = {'positive': 'Положительная оценка', 'mixed': 'Смешанная оценка', 'negative': 'Низкая оценка', 'missing': 'Данных нет'} %}
+  <span class="score score-{{ band }}" title="{{ meanings[band] }}" aria-label="{{ name }}{% if score is not none %} {{ score }} из {{ scale }}{% endif %}. {{ meanings[band] }}">{{ score if score is not none else '—' }}</span>
+{%- endmacro %}

@@ -187,9 +187,24 @@ def run_snapshot(session: Session, limit: int = 12) -> dict:
         for run_id, status, count in result:
             counts.setdefault(run_id, {})[status] = count
     states = list(session.scalars(select(WorkerState).order_by(WorkerState.id)))
-    enrichment = session.execute(
-        select(Enrichment.status, func.count()).group_by(Enrichment.status)
+    enrichment: dict[str, int] = {}
+    by_kind: dict[str, dict[str, int]] = {}
+    holds: dict[tuple[str, str, str], tuple[int, datetime]] = {}
+    groups = session.execute(
+        select(
+            Enrichment.kind,
+            Enrichment.status,
+            Enrichment.error,
+            func.count(),
+            func.min(Enrichment.available_at),
+        ).group_by(Enrichment.kind, Enrichment.status, Enrichment.error)
     )
+    for kind, status, error, count, available in groups:
+        enrichment[status] = enrichment.get(status, 0) + count
+        kinds = by_kind.setdefault(kind, {})
+        kinds[status] = kinds.get(status, 0) + count
+        if status in {"deferred", "awaiting_transcript"}:
+            holds[(kind, status, error or "")] = (count, available)
     return {
         "workers": [
             {
@@ -203,6 +218,7 @@ def run_snapshot(session: Session, limit: int = 12) -> dict:
             {
                 "id": run.id,
                 "time": run.created_at.isoformat(),
+                "trigger": "scheduled" if run.slot is not None else "manual",
                 "status": run.status,
                 "source": run.source,
                 "error": run.error,
@@ -210,5 +226,16 @@ def run_snapshot(session: Session, limit: int = 12) -> dict:
             }
             for run in runs
         ],
-        "enrichment": {status: count for status, count in enrichment},
+        "enrichment": enrichment,
+        "enrichment_by_kind": by_kind,
+        "enrichment_holds": [
+            {
+                "kind": kind,
+                "status": status,
+                "reason": reason,
+                "count": count,
+                "retry_at": available.isoformat(),
+            }
+            for (kind, status, reason), (count, available) in sorted(holds.items())
+        ],
     }
