@@ -105,6 +105,7 @@ class Enrichment(Base):
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     input_hash: Mapped[str | None] = mapped_column(String(64))
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    source_reviews: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
 
 

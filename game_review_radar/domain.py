@@ -25,6 +25,8 @@ class GameData:
     developers: tuple[str, ...] = ()
     genres: tuple[str, ...] = ()
     ratings: tuple[Rating, ...] = ()
+    critic_reviews: tuple["Review", ...] | None = None
+    player_reviews: tuple["Review", ...] | None = None
 
 
 @dataclass(frozen=True)

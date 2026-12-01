@@ -250,7 +250,10 @@ def _retry_after(value: str) -> int | None:
 class Metacritic:
     def __init__(self) -> None:
         self.http = httpx.Client(
-            base_url=BASE, timeout=12.0, headers={"User-Agent": "GameReviewRadar/0.1"}
+            base_url=BASE,
+            timeout=httpx.Timeout(12, connect=5),
+            transport=httpx.HTTPTransport(retries=1),
+            headers={"User-Agent": "GameReviewRadar/0.1"},
         )
         self._last_request = 0.0
 
@@ -295,9 +298,13 @@ class Metacritic:
             raise SourceError("Invalid Metacritic game identifier", retryable=False)
         data = parse_game(self._read(f"/game/{slug}/"), slug)
         score_rows = []
+        critic_pages = []
+        player_pages = []
         for platform in data.ratings:
-            metascore, _ = self._reviews(slug, "critic", platform)
-            userscore, _ = self._reviews(slug, "user", platform)
+            metascore, critics = self._reviews(slug, "critic", platform)
+            userscore, players = self._reviews(slug, "user", platform)
+            critic_pages.append(critics)
+            player_pages.append(players)
             score_rows.append(
                 replace(
                     platform,
@@ -305,18 +312,27 @@ class Metacritic:
                     userscore=userscore,
                 )
             )
-        return replace(data, ratings=tuple(score_rows))
+        return replace(
+            data,
+            ratings=tuple(score_rows),
+            critic_reviews=tuple(_select_reviews(critic_pages)),
+            player_reviews=tuple(_select_reviews(player_pages)),
+        )
 
     def reviews(self, slug: str, kind: str, platforms: list[Rating]) -> list[Review]:
         audience = "critic" if kind == "critics" else "user"
         pages = [self._reviews(slug, audience, platform)[1] for platform in platforms]
-        across_platforms: Iterator = zip_longest(*pages)
-        selected: dict[str, Review] = {}
-        for group in across_platforms:
-            for review in group:
-                if review is None:
-                    continue
-                selected.setdefault(review.text.casefold(), review)
-                if len(selected) == 30:
-                    return list(selected.values())
-        return list(selected.values())
+        return _select_reviews(pages)
+
+
+def _select_reviews(pages: list[list[Review]]) -> list[Review]:
+    across_platforms: Iterator = zip_longest(*pages)
+    selected: dict[str, Review] = {}
+    for group in across_platforms:
+        for review in group:
+            if review is None:
+                continue
+            selected.setdefault(review.text.casefold(), review)
+            if len(selected) == 30:
+                return list(selected.values())
+    return list(selected.values())

@@ -32,6 +32,8 @@ class Supadata:
                 raise UncertainSubmission("Supadata не подтвердила приём запроса.") from None
             raise SourceError("Не удалось получить статус Supadata.") from None
         status = response.status_code
+        if status == 206:
+            return status, {}
         if status not in (200, 202):
             message = (
                 "Бесплатные кредиты Supadata закончились."
@@ -48,7 +50,7 @@ class Supadata:
         error_class = UncertainSubmission if submit else SourceError
         raise error_class("Supadata вернула некорректный ответ.")
 
-    def start(self, video_id: str) -> str | list[dict]:
+    def start(self, video_id: str, *, mode: str = "auto") -> str | list[dict]:
         if not _VIDEO_ID.fullmatch(video_id):
             raise SourceError("Некорректный ID ролика YouTube.", retryable=False)
         status, data = self._get(
@@ -56,10 +58,12 @@ class Supadata:
             submit=True,
             params={
                 "url": f"https://www.youtube.com/watch?v={video_id}",
-                "mode": "auto",
+                "mode": mode,
                 "text": "false",
             },
         )
+        if status == 206:
+            return []
         if status == 202:
             job_id = data.get("jobId")
             if isinstance(job_id, str) and _JOB_ID.fullmatch(job_id):

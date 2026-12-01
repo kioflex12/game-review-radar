@@ -1,6 +1,7 @@
+from dataclasses import asdict
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from .db import Candidate, DayCursor, Enrichment, Game, PlatformScore, Run, WorkerState
@@ -10,6 +11,7 @@ from .selection import BATCH_SIZE, SourceError, select_batch
 ENQUEUE_LOCK = 7811501
 WORKER_LOCK = 7811502
 ENRICHMENT_LOCK = 7811503
+VIDEO_LOCK = 7811504
 ACTIVE_RUNS = ("queued", "running")
 MAX_ATTEMPTS = 3
 
@@ -141,11 +143,15 @@ def save_game(session: Session, data: GameData, now: datetime, *, video: bool) -
         row.metascore = rating.metascore
         row.userscore = rating.userscore
     session.flush()
+    samples = {"critics": data.critic_reviews, "players": data.player_reviews}
     for kind in ("critics", "players", "video") if video else ("critics", "players"):
         job = session.get(Enrichment, (data.slug, kind), with_for_update=True)
         if job is None:
             job = Enrichment(slug=data.slug, kind=kind, revision=0)
             session.add(job)
+        if kind in samples:
+            sample = samples[kind]
+            job.source_reviews = [asdict(review) for review in sample] if sample is not None else None
         if job.status in ("awaiting_transcript", "deferred"):
             continue
         job.revision += 1
@@ -155,19 +161,17 @@ def save_game(session: Session, data: GameData, now: datetime, *, video: bool) -
         job.error = None
 
 
-def next_enrichment(session: Session, now: datetime) -> Enrichment | None:
+def next_enrichment(
+    session: Session, now: datetime, *, video: bool | None = None
+) -> Enrichment | None:
+    pending = select(Enrichment).where(
+        Enrichment.status.in_(("queued", "deferred", "awaiting_transcript")),
+        Enrichment.available_at <= now,
+    )
+    if video is not None:
+        pending = pending.where(Enrichment.kind == "video" if video else Enrichment.kind != "video")
     return session.scalar(
-        select(Enrichment)
-        .where(
-            or_(
-                Enrichment.status == "queued",
-                Enrichment.status == "deferred",
-                Enrichment.status == "awaiting_transcript",
-            ),
-            Enrichment.available_at <= now,
-        )
-        .order_by(Enrichment.available_at, Enrichment.slug, Enrichment.kind)
-        .limit(1)
+        pending.order_by(Enrichment.available_at, Enrichment.slug, Enrichment.kind).limit(1)
     )
 
 
@@ -189,7 +193,7 @@ def run_snapshot(session: Session, limit: int = 12) -> dict:
     return {
         "workers": [
             {
-                "name": "Импорт" if state.id == 1 else "Отзывы и видео",
+                "name": {1: "Импорт", 2: "Отзывы", 3: "Видео"}.get(state.id, "Воркер"),
                 "heartbeat": state.heartbeat.isoformat(),
                 "activity": state.activity,
             }

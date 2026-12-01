@@ -38,6 +38,9 @@ class Settings:
     supadata_api_key: str = field(
         default_factory=lambda: getenv("SUPADATA_API_KEY", "").strip(), repr=False
     )
+    supadata_native_enabled: bool = field(
+        default_factory=lambda: getenv("SUPADATA_NATIVE_ENABLED", "false").strip().lower() == "true"
+    )
     supadata_video_ids: frozenset[str] = field(
         default_factory=lambda: frozenset(
             getenv("SUPADATA_VIDEO_IDS", "").replace(",", " ").split()

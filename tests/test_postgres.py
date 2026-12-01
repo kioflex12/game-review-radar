@@ -437,3 +437,43 @@ def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch,
         assert "Вывод по фрагменту" in card.text
         assert f"v={video_id}&amp;t=2s" in card.text
         assert "Понравились головоломки" in card.text
+
+
+def test_review_worker_uses_the_captured_reviews_before_video(sessions):
+    critic = Review("Puzzles are varied", "https://example.test/critic", "PC")
+    with sessions.begin() as session:
+        save_game(
+            session,
+            GameData("alpha", "Alpha", "Puzzle", critic_reviews=(critic,), player_reviews=()),
+            NOW,
+            video=True,
+        )
+        session.get(Enrichment, ("alpha", "video")).available_at = NOW - timedelta(seconds=1)
+
+    class Model:
+        model = "test"
+
+        def review_summary(self, reviews, kind):
+            assert kind == "critics"
+            assert reviews == [critic]
+            return {"count": 1}
+
+        def close(self):
+            pass
+
+    worker = Worker(sessions, settings())
+    worker.ai = Model()
+
+    def unexpected_fetch(*args):
+        pytest.fail("The review worker redownloaded data already fetched by ingestion")
+
+    worker.source.reviews = unexpected_fetch
+    try:
+        worker.enrich(video=False)
+        worker.enrich(video=False)
+    finally:
+        worker.close()
+    with sessions.begin() as session:
+        assert session.get(Enrichment, ("alpha", "critics")).status == "completed"
+        assert session.get(Enrichment, ("alpha", "players")).status == "empty"
+        assert session.get(Enrichment, ("alpha", "video")).status == "queued"

@@ -84,6 +84,15 @@
         <p class="muted">{{ video.error or 'Выжимка ожидает обработки.' }}</p>
       {% endif %}
     </section>
+  {% elif video %}
+    <section class="panel section">
+      <h2>Летсплей</h2>
+      <p class="muted">
+        {% if video.status == 'empty' %}Подходящий летсплей не найден.
+        {% elif video.status == 'failed' %}Поиск летсплея завершился ошибкой.
+        {% else %}Поиск летсплея в очереди.{% endif %}
+      </p>
+    </section>
   {% endif %}
   <section class="panel section">
     <h2>Похожие игры</h2>

@@ -10,10 +10,11 @@ from sqlalchemy.orm import sessionmaker
 
 from .config import Settings, settings
 from .db import Candidate, Enrichment, Game, Run, YouTubeQuota, engine_for
-from .domain import Rating
+from .domain import Rating, Review
 from .metacritic import Metacritic
 from .queue import (
     ENRICHMENT_LOCK,
+    VIDEO_LOCK,
     WORKER_LOCK,
     enqueue,
     finish_run,
@@ -95,11 +96,11 @@ class Worker:
                     session,
                     now,
                     "Ожидает подключения Metacritic",
-                    worker_id=2 if role == "enrichment" else 1,
+                    worker_id={"enrichment": 2, "video": 3}.get(role, 1),
                 )
             return
-        if role == "enrichment":
-            self.enrich()
+        if role in ("enrichment", "video"):
+            self.enrich(video=role == "video")
             return
 
         local_now = now.astimezone(self.config.timezone)
@@ -165,14 +166,15 @@ class Worker:
             session.flush()
             finish_run(session, run.id, _now())
 
-    def enrich(self) -> None:
+    def enrich(self, *, video: bool | None = None) -> None:
         now = _now()
+        worker_id = 3 if video else 2
         with self.sessions.begin() as session:
-            job = next_enrichment(session, now)
+            job = next_enrichment(session, now, video=video)
             if job is None:
-                heartbeat(session, now, "Ожидает задачи", worker_id=2)
+                heartbeat(session, now, "Ожидает задачи", worker_id=worker_id)
                 return
-            heartbeat(session, now, f"{job.kind}: {job.slug}", worker_id=2)
+            heartbeat(session, now, f"{job.kind}: {job.slug}", worker_id=worker_id)
 
         try:
             if job.kind == "video":
@@ -243,7 +245,11 @@ class Worker:
                 Rating(row.platform, row.label, row.metascore, row.userscore)
                 for row in game.ratings
             ]
-        rows = self.source.reviews(job.slug, job.kind, platforms)
+        rows = (
+            [Review(**row) for row in job.source_reviews]
+            if job.source_reviews is not None
+            else self.source.reviews(job.slug, job.kind, platforms)
+        )
         digest = fingerprint(self.ai.model, job.kind, [asdict(row) for row in rows])
         if job.input_hash == digest and job.result is not None:
             self.update_job(job, "completed" if rows else "empty")
@@ -307,13 +313,21 @@ class Worker:
                     job, "awaiting_transcript", result=result, at=_now() + timedelta(seconds=45)
                 )
                 return
-        if cues is None and self.supadata and video_id in self.config.supadata_video_ids:
-            cues = self.supadata_excerpt(job, result, self.supadata)
+        mode = "auto" if video_id in self.config.supadata_video_ids else "native"
+        if cues is None and self.supadata and (mode == "auto" or self.config.supadata_native_enabled):
+            cues = self.supadata_excerpt(job, result, self.supadata, mode=mode)
             if cues is None:
                 return
             if not cues:
                 self.update_job(
-                    job, "empty", result=result, error="В первых пяти минутах нет речи."
+                    job,
+                    "empty",
+                    result=result,
+                    error=(
+                        "У выбранного ролика нет доступных субтитров."
+                        if mode == "native"
+                        else "В первых пяти минутах нет доступной расшифровки."
+                    ),
                 )
                 return
             result["transcript_excerpt"] = {
@@ -336,8 +350,10 @@ class Worker:
         self.update_job(job, "completed", result=result)
 
     def supadata_excerpt(
-        self, job: Enrichment, result: dict, client: Supadata
+        self, job: Enrichment, result: dict, client: Supadata, *, mode: str
     ) -> list[dict] | None:
+        if mode == "auto" and result.get("supadata_mode") == "native" and result.get("supadata_cues") == []:
+            result.pop("supadata_cues")
         if "supadata_cues" in result:
             return result["supadata_cues"]
         if "supadata_job" in result:
@@ -353,10 +369,11 @@ class Worker:
                 retryable=False,
             )
         result["supadata_submitting"] = True
+        result["supadata_mode"] = mode
         if not self.update_job(job, "awaiting_transcript", result=result):
             return None
         try:
-            received = client.start(result["video_id"])
+            received = client.start(result["video_id"], mode=mode)
         except UncertainSubmission as error:
             raise SourceError(str(error), retryable=False) from None
         except SourceError:
@@ -377,7 +394,7 @@ class Worker:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--role", choices=("ingestion", "enrichment"), default="ingestion")
+    parser.add_argument("--role", choices=("ingestion", "enrichment", "video"), default="ingestion")
     role = parser.parse_args().role
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = settings()
@@ -387,7 +404,7 @@ def main() -> None:
         with engine.connect() as connection:
             owned = connection.scalar(
                 text("SELECT pg_try_advisory_lock(:lock)"),
-                {"lock": ENRICHMENT_LOCK if role == "enrichment" else WORKER_LOCK},
+                {"lock": {"enrichment": ENRICHMENT_LOCK, "video": VIDEO_LOCK}.get(role, WORKER_LOCK)},
             )
             connection.commit()
             if not owned:

@@ -67,13 +67,28 @@ services:
       YANDEX_FOLDER_ID: ${YANDEX_FOLDER_ID:-}
       YANDEX_API_KEY: ${YANDEX_API_KEY:-}
       YANDEX_MODEL: ${YANDEX_MODEL:-yandexgpt-lite/latest}
+    restart: unless-stopped
+    command: ["python", "-m", "game_review_radar.worker", "--role", "enrichment"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  video:
+    <<: *runtime
+    environment:
+      <<: *database
+      METACRITIC_ENABLED: ${METACRITIC_ENABLED:-false}
+      YANDEX_FOLDER_ID: ${YANDEX_FOLDER_ID:-}
+      YANDEX_API_KEY: ${YANDEX_API_KEY:-}
+      YANDEX_MODEL: ${YANDEX_MODEL:-yandexgpt-lite/latest}
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
       YOUTUBE_DAILY_SEARCHES: ${YOUTUBE_DAILY_SEARCHES:-100}
       SUPADATA_API_KEY: ${SUPADATA_API_KEY:-}
+      SUPADATA_NATIVE_ENABLED: ${SUPADATA_NATIVE_ENABLED:-false}
       SUPADATA_VIDEO_IDS: ${SUPADATA_VIDEO_IDS:-}
       TRANSCRIPTS_DIR: /transcripts
     restart: unless-stopped
-    command: ["python", "-m", "game_review_radar.worker", "--role", "enrichment"]
+    command: ["python", "-m", "game_review_radar.worker", "--role", "video"]
     depends_on:
       migrate:
         condition: service_completed_successfully
