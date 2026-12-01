@@ -59,11 +59,13 @@
   <section class="panel section">
     <h2>Оценки по платформам</h2>
     <div class="table-wrap">
-      <table>
-        <thead><tr><th>Платформа</th><th>Metascore / 100</th><th>Userscore / 10</th></tr></thead>
+      <table class="platform-ratings">
+        <thead><tr><th scope="col">Платформа</th><th scope="col">Metascore / 100</th><th scope="col">Userscore / 10</th></tr></thead>
         <tbody>
           {% for rating in game.ratings %}
             <tr><th scope="row">{{ rating.label }}</th><td>{{ badge(rating.metascore, 100, 'Metascore') }}</td><td>{{ badge(rating.userscore, 10, 'Userscore') }}</td></tr>
+          {% else %}
+            <tr><td colspan="3">Данных об оценках по платформам нет.</td></tr>
           {% endfor %}
         </tbody>
       </table>

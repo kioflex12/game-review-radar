@@ -108,6 +108,8 @@ td:last-child, .monitor-table td:first-child { white-space: normal; }
   .page-head { padding-top: 30px; }
   .grid, .game-head, .review-grid, .monitor-grid { grid-template-columns: minmax(0, 1fr); }
   .game-cover { max-height: 300px; }
+  .platform-ratings th, .platform-ratings td { padding: 7px 5px; }
+  .platform-ratings th { white-space: normal; font-size: .82rem; }
   .footer { display: block; }
   .footer span { display: block; }
 }
