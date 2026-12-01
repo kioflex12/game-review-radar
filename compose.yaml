@@ -1,0 +1,82 @@
+name: game-review-radar
+
+x-runtime: &runtime
+  image: game-review-radar:local
+  build: .
+  env_file: ${RUNTIME_ENV_FILE:-.env}
+  environment:
+    DATABASE_URL: postgresql+psycopg://radar:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/radar
+    TRANSCRIPTS_DIR: /transcripts
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: radar
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: radar
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U radar -d radar"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    <<: *runtime
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    <<: *runtime
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    <<: *runtime
+    restart: unless-stopped
+    command: ["python", "-m", "game_review_radar.worker", "--role", "ingestion"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  enrichment:
+    <<: *runtime
+    restart: unless-stopped
+    command: ["python", "-m", "game_review_radar.worker", "--role", "enrichment"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ./transcripts:/transcripts:ro
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      SITE_ADDRESS: "${SITE_ADDRESS:-:80}"
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-80}:80"
+      - "${BIND_ADDRESS:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+    volumes:
+      - ${CADDYFILE:-./ops/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+
+volumes:
+  pgdata:
+  caddydata:
+  caddyconfig:

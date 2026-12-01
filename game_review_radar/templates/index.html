@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Каталог игр · Game Review Radar{% endblock %}
+{% block body %}
+  <header class="page-head">
+    <h1>Каталог игр</h1>
+    <p>Оценки по платформам и выжимки из отзывов критиков и игроков.</p>
+  </header>
+  <form class="filters panel" method="get" action="/">
+    <label>Название <input type="search" name="q" value="{{ q }}" placeholder="Поиск по названию"></label>
+    <label>Платформа
+      <select name="platform">
+        <option value="">Все платформы</option>
+        {% for code, label in platforms %}
+          <option value="{{ code }}" {% if code == platform %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Сортировка
+      <select name="sort">
+        {% for key, label in sorts.items() %}
+          <option value="{{ key }}" {% if key == sort %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">Найти</button>
+  </form>
+  <div class="results">Найдено: {{ total }}</div>
+  {% if games %}
+    <div class="grid">
+      {% for game, score, label in games %}
+        <article class="card panel">
+          <a class="cover" href="/games/{{ game.slug }}" aria-label="{{ game.title }}">
+            {% if game.cover %}<img src="{{ game.cover }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif %}
+          </a>
+          <div class="card-content">
+            <div class="card-title">
+              <h2><a href="/games/{{ game.slug }}">{{ game.title }}</a></h2>
+              {% if score is not none %}<span class="score">{{ score }}</span>{% endif %}
+            </div>
+            {% if label %}<p class="muted small">{{ 'Userscore' if sort.startswith('userscore') else 'Metascore' }} · {{ label }}</p>{% endif %}
+            {% if game.genres %}<p class="tags">{{ game.genres[:3] | join(' · ') }}</p>{% endif %}
+            <p class="excerpt">{{ game.description | truncate(145) }}</p>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% elif q or platform %}
+    <section class="empty panel"><h2>Игры не найдены</h2><p>Попробуйте изменить запрос или платформу.</p></section>
+  {% else %}
+    <section class="empty panel">
+      {% if source_enabled %}
+        <h2>Каталог ещё пуст</h2><p>Карточки появятся после загрузки игр.</p>
+      {% else %}
+        <h2>Metacritic пока не подключён</h2><p>Здесь появятся игры после первого запуска импорта.</p>
+      {% endif %}
+      <a href="/monitor">Проверить состояние воркера →</a>
+    </section>
+  {% endif %}
+  {% if pages > 1 %}
+    <nav class="pagination" aria-label="Страницы каталога">
+      {% if page > 1 %}<a href="{{ page_url(page - 1) }}">← Предыдущая</a>{% endif %}
+      <span>{{ page }} / {{ pages }}</span>
+      {% if page < pages %}<a href="{{ page_url(page + 1) }}">Следующая →</a>{% endif %}
+    </nav>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Мониторинг · Game Review Radar{% endblock %}
+{% block body %}
+  <header class="page-head"><h1>Мониторинг</h1><p id="stream-state" aria-live="polite">Подключение к обновлениям…</p></header>
+  <div class="monitor-grid">
+    <section class="panel section">
+      <h2>Воркер</h2>
+      <p id="worker-state" class="muted" aria-live="polite">Пока нет данных</p>
+      <p id="worker-activity"></p>
+      <h3>Обработка отзывов и видео</h3>
+      <ul id="enrichment"></ul>
+    </section>
+    {% if operator_enabled %}
+      <section class="panel section">
+        <h2>Ручной обход</h2>
+        <form id="run-form">
+          <label>Ключ оператора<input type="password" name="token" autocomplete="off" required></label>
+          <button type="submit">Запустить обход</button>
+          <p id="run-result" class="muted" aria-live="polite"></p>
+        </form>
+      </section>
+    {% endif %}
+  </div>
+  <section class="panel section">
+    <h2>Последние запуски</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Запуск</th><th>Время</th><th>Статус</th><th>Ожидают</th><th>Сохранено</th><th>Ошибки</th><th>Комментарий</th></tr></thead>
+        <tbody id="runs"><tr><td colspan="7">Пока нет запусков.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+  <script defer src="/static/monitor.js"></script>
+{% endblock %}

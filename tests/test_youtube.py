@@ -23,13 +23,17 @@ class YouTubeClientTests(unittest.TestCase):
     @patch("game_review_radar.youtube.urlopen")
     def test_selects_most_viewed_eligible_video_across_searches(self, send):
         send.side_effect = [
-            _response({"items": [
-                _search_item("trailer0001", "Distant Coast Official Trailer"),
-                _search_item("similar0012", "Distant Coastal Let's Play"),
-                _search_item("english0001", "Distant Coast — Let's Play"),
-                _search_item("silent00001", "Distant Coast Walkthrough No Commentary"),
-                _search_item("onair000001", "Distant Coast Let's Play", live="live"),
-            ]}),
+            _response(
+                {
+                    "items": [
+                        _search_item("trailer0001", "Distant Coast Official Trailer"),
+                        _search_item("similar0012", "Distant Coastal Let's Play"),
+                        _search_item("english0001", "Distant Coast — Let's Play"),
+                        _search_item("silent00001", "Distant Coast Walkthrough No Commentary"),
+                        _search_item("onair000001", "Distant Coast Let's Play", live="live"),
+                    ]
+                }
+            ),
             _response({"items": [{"id": "english0001", "statistics": {"viewCount": "999"}}]}),
             _response({"items": [_search_item("russian0001", "Distant Coast — Летсплей")]}),
             _response({"items": [{"id": "russian0001", "statistics": {"viewCount": "1200"}}]}),
@@ -49,10 +53,12 @@ class YouTubeClientTests(unittest.TestCase):
     @patch("game_review_radar.youtube.urlopen")
     def test_continues_to_next_page_when_statistics_are_missing(self, send):
         send.side_effect = [
-            _response({
-                "nextPageToken": "next",
-                "items": [_search_item("removed0001", "Distant Coast Walkthrough")],
-            }),
+            _response(
+                {
+                    "nextPageToken": "next",
+                    "items": [_search_item("removed0001", "Distant Coast Walkthrough")],
+                }
+            ),
             _response({"items": []}),
             _response({"items": [_search_item("english0001", "Distant Coast Let's Play")]}),
             _response({"items": [{"id": "english0001", "statistics": {"viewCount": "23"}}]}),
@@ -76,10 +82,14 @@ class YouTubeClientTests(unittest.TestCase):
             403,
             "Forbidden",
             None,
-            _response({"error": {
-                "message": "in-memory-unit-test-key",
-                "errors": [{"reason": "quotaExceeded"}],
-            }}),
+            _response(
+                {
+                    "error": {
+                        "message": "in-memory-unit-test-key",
+                        "errors": [{"reason": "quotaExceeded"}],
+                    }
+                }
+            ),
         )
         with self.assertRaises(YouTubeApiError) as raised:
             self.client.find_lets_play("Distant Coast")

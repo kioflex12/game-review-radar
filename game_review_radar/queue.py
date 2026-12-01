@@ -1,0 +1,210 @@
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.orm import Session
+
+from .db import Candidate, DayCursor, Enrichment, Game, PlatformScore, Run, WorkerState
+from .domain import DailySelection, GameData
+from .selection import BATCH_SIZE, SourceError, select_batch
+
+ENQUEUE_LOCK = 7811501
+WORKER_LOCK = 7811502
+ENRICHMENT_LOCK = 7811503
+ACTIVE_RUNS = ("queued", "running")
+MAX_ATTEMPTS = 3
+
+
+def enqueue(session: Session, now: datetime, *, scheduled: bool) -> tuple[Run, bool]:
+    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ENQUEUE_LOCK})
+    slot = now.replace(minute=0, second=0, microsecond=0) if scheduled else None
+    if scheduled:
+        existing = session.scalar(select(Run).where(Run.slot == slot))
+    else:
+        existing = session.scalar(
+            select(Run).where(Run.status.in_(ACTIVE_RUNS)).order_by(Run.id).limit(1)
+        )
+    if existing is not None:
+        return existing, False
+    run = Run(slot=slot, created_at=now, available_at=now)
+    session.add(run)
+    session.flush()
+    return run, True
+
+
+def heartbeat(session: Session, now: datetime, activity: str, *, worker_id: int = 1) -> None:
+    state = session.get(WorkerState, worker_id)
+    if state is None:
+        session.add(WorkerState(id=worker_id, heartbeat=now, activity=activity))
+    else:
+        state.heartbeat = now
+        state.activity = activity
+
+
+def next_run(session: Session, now: datetime) -> Run | None:
+    run = session.scalar(select(Run).where(Run.status.in_(ACTIVE_RUNS)).order_by(Run.id).limit(1))
+    return run if run and run.available_at <= now else None
+
+
+def prepare_run(session: Session, run_id: int, now: datetime, day, source) -> None:
+    run = session.get(Run, run_id)
+    if run is None or run.source is not None:
+        return
+    row = session.get(DayCursor, day)
+    cursor = (
+        DailySelection(row.home_done, row.next_page, row.buffer, row.exhausted)
+        if row is not None
+        else DailySelection()
+    )
+    seen = set(session.scalars(select(Candidate.slug).where(Candidate.day == day)))
+    label, slugs, updated = select_batch(cursor, seen, source.home, source.browse_page)
+    if row is None:
+        row = DayCursor(day=day)
+        session.add(row)
+    row.home_done = updated.home_done
+    row.next_page = updated.next_page
+    row.buffer = updated.buffer
+    row.exhausted = updated.exhausted
+    run.source = label
+    run.day = day
+    run.status = "running"
+    run.started_at = run.started_at or now
+    run.error = (
+        f"В источнике найдено только {len(slugs)} из {BATCH_SIZE} новых игр."
+        if len(slugs) < BATCH_SIZE
+        else None
+    )
+    session.add_all(
+        Candidate(run_id=run.id, day=day, slug=slug, available_at=now) for slug in slugs
+    )
+
+
+def next_candidate(session: Session, run_id: int, now: datetime) -> Candidate | None:
+    return session.scalar(
+        select(Candidate)
+        .where(
+            Candidate.run_id == run_id,
+            Candidate.status == "queued",
+            Candidate.available_at <= now,
+        )
+        .order_by(Candidate.id)
+        .limit(1)
+    )
+
+
+def retry_or_fail(item: Candidate | Enrichment | Run, now: datetime, error: SourceError) -> None:
+    item.attempts += 1
+    item.error = str(error)
+    if error.retryable and item.attempts < MAX_ATTEMPTS:
+        delay = error.retry_after if error.retry_after is not None else 10 * (2**item.attempts)
+        item.status = "queued"
+        item.available_at = now + timedelta(seconds=max(1, delay))
+    else:
+        item.status = "failed"
+        if isinstance(item, Run):
+            item.finished_at = now
+
+
+def finish_run(session: Session, run_id: int, now: datetime) -> None:
+    run = session.get(Run, run_id)
+    if run is None or run.source is None:
+        return
+    statuses = set(session.scalars(select(Candidate.status).where(Candidate.run_id == run_id)))
+    if "queued" in statuses:
+        return
+    run.status = "partial" if run.error or "failed" in statuses else "completed"
+    run.finished_at = now
+
+
+def save_game(session: Session, data: GameData, now: datetime, *, video: bool) -> None:
+    game = session.get(Game, data.slug)
+    if game is None:
+        game = Game(slug=data.slug)
+        session.add(game)
+    game.title = data.title
+    game.description = data.description
+    game.cover = data.cover
+    game.video = data.video
+    game.developers = list(data.developers)
+    game.genres = list(data.genres)
+    game.refreshed_at = now
+    current = {row.platform: row for row in game.ratings}
+    fetched = {rating.platform for rating in data.ratings}
+    for platform, old_score in current.items():
+        if platform not in fetched:
+            game.ratings.remove(old_score)
+    for rating in data.ratings:
+        row = current.get(rating.platform)
+        if row is None:
+            row = PlatformScore(platform=rating.platform)
+            game.ratings.append(row)
+        row.label = rating.label
+        row.metascore = rating.metascore
+        row.userscore = rating.userscore
+    session.flush()
+    for kind in ("critics", "players", "video") if video else ("critics", "players"):
+        job = session.get(Enrichment, (data.slug, kind), with_for_update=True)
+        if job is None:
+            job = Enrichment(slug=data.slug, kind=kind, revision=0)
+            session.add(job)
+        if job.status in ("awaiting_transcript", "deferred"):
+            continue
+        job.revision += 1
+        job.status = "queued"
+        job.available_at = now
+        job.attempts = 0
+        job.error = None
+
+
+def next_enrichment(session: Session, now: datetime) -> Enrichment | None:
+    return session.scalar(
+        select(Enrichment)
+        .where(
+            or_(
+                Enrichment.status == "queued",
+                Enrichment.status == "deferred",
+                Enrichment.status == "awaiting_transcript",
+            ),
+            Enrichment.available_at <= now,
+        )
+        .order_by(Enrichment.available_at, Enrichment.slug, Enrichment.kind)
+        .limit(1)
+    )
+
+
+def run_snapshot(session: Session, limit: int = 12) -> dict:
+    runs = list(session.scalars(select(Run).order_by(Run.id.desc()).limit(limit)))
+    counts: dict[int, dict[str, int]] = {}
+    if runs:
+        result = session.execute(
+            select(Candidate.run_id, Candidate.status, func.count())
+            .where(Candidate.run_id.in_([run.id for run in runs]))
+            .group_by(Candidate.run_id, Candidate.status)
+        )
+        for run_id, status, count in result:
+            counts.setdefault(run_id, {})[status] = count
+    states = list(session.scalars(select(WorkerState).order_by(WorkerState.id)))
+    enrichment = session.execute(
+        select(Enrichment.status, func.count()).group_by(Enrichment.status)
+    )
+    return {
+        "workers": [
+            {
+                "name": "Импорт" if state.id == 1 else "Отзывы и видео",
+                "heartbeat": state.heartbeat.isoformat(),
+                "activity": state.activity,
+            }
+            for state in states
+        ],
+        "runs": [
+            {
+                "id": run.id,
+                "time": run.created_at.isoformat(),
+                "status": run.status,
+                "source": run.source,
+                "error": run.error,
+                "counts": counts.get(run.id, {}),
+            }
+            for run in runs
+        ],
+        "enrichment": {status: count for status, count in enrichment},
+    }

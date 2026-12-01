@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from html import unescape
 from typing import Any
@@ -73,11 +74,18 @@ def _google_error_reason(error: HTTPError) -> str | None:
 class YouTubeClient:
     """Search public videos using a server-side YouTube Data API key."""
 
-    def __init__(self, api_key: str, *, timeout: float = 10.0):
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        timeout: float = 10.0,
+        before_search: Callable[[], None] | None = None,
+    ):
         self._api_key = api_key.strip()
         if not self._api_key:
             raise ValueError("A YouTube API key is required")
         self._timeout = timeout
+        self._before_search = before_search
 
     def _get(self, resource: str, params: dict[str, str]) -> dict[str, Any]:
         request = Request(
@@ -114,6 +122,8 @@ class YouTubeClient:
         }
         seen_page_tokens = set()
         while True:
+            if self._before_search is not None:
+                self._before_search()
             page = self._get("search", params)
             titles = {}
             for entry in page["items"]:
@@ -139,7 +149,11 @@ class YouTubeClient:
                 for item in statistics["items"]:
                     video_id = item.get("id")
                     view_count = item.get("statistics", {}).get("viewCount")
-                    if video_id in titles and isinstance(view_count, str) and view_count.isdecimal():
+                    if (
+                        video_id in titles
+                        and isinstance(view_count, str)
+                        and view_count.isdecimal()
+                    ):
                         candidates.append(LetsPlay(video_id, titles[video_id], int(view_count)))
                 if candidates:
                     return max(candidates, key=lambda video: (video.view_count, video.video_id))

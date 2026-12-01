@@ -1,0 +1,348 @@
+import argparse
+import logging
+from dataclasses import asdict
+from datetime import UTC, datetime, time, timedelta
+from time import sleep
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import text, update
+from sqlalchemy.orm import sessionmaker
+
+from .config import Settings, settings
+from .db import Candidate, Enrichment, Game, Run, YouTubeQuota, engine_for
+from .domain import Rating
+from .metacritic import Metacritic
+from .queue import (
+    ENRICHMENT_LOCK,
+    WORKER_LOCK,
+    enqueue,
+    finish_run,
+    heartbeat,
+    next_candidate,
+    next_enrichment,
+    next_run,
+    prepare_run,
+    retry_or_fail,
+    save_game,
+)
+from .selection import SourceError
+from .transcripts import SpeechKit, TranscriptInputs
+from .yandex import AiStudio, fingerprint
+from .youtube import YouTubeApiError, YouTubeClient
+
+LOGGER = logging.getLogger(__name__)
+PACIFIC = ZoneInfo("America/Los_Angeles")
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _quota_reset(now: datetime) -> datetime:
+    tomorrow = now.astimezone(PACIFIC).date() + timedelta(days=1)
+    return datetime.combine(tomorrow, time(), PACIFIC).astimezone(UTC)
+
+
+class DailyQuota(RuntimeError):
+    pass
+
+
+class Worker:
+    def __init__(self, sessions: sessionmaker, config: Settings):
+        self.sessions = sessions
+        self.config = config
+        self.source = Metacritic()
+        self.ai = (
+            AiStudio(config.yandex_folder, config.yandex_api_key, config.yandex_model)
+            if config.yandex_folder and config.yandex_api_key
+            else None
+        )
+        self.speech = SpeechKit(config.yandex_api_key) if config.yandex_api_key else None
+        self.transcripts = TranscriptInputs(config.transcripts_dir)
+        self.youtube = (
+            YouTubeClient(config.youtube_api_key, before_search=self.reserve_youtube_search)
+            if config.youtube_api_key
+            else None
+        )
+
+    def close(self) -> None:
+        self.source.close()
+        if self.ai:
+            self.ai.close()
+        if self.speech:
+            self.speech.close()
+
+    def reserve_youtube_search(self) -> None:
+        day = _now().astimezone(PACIFIC).date()
+        with self.sessions.begin() as session:
+            quota = session.get(YouTubeQuota, day)
+            if quota is None:
+                quota = YouTubeQuota(day=day, searches=0)
+                session.add(quota)
+            if quota.searches >= self.config.youtube_search_quota:
+                raise DailyQuota
+            quota.searches += 1
+
+    def tick(self, *, role: str = "all") -> None:
+        now = _now()
+        if not self.config.metacritic_enabled:
+            with self.sessions.begin() as session:
+                heartbeat(
+                    session,
+                    now,
+                    "Ожидает подключения Metacritic",
+                    worker_id=2 if role == "enrichment" else 1,
+                )
+            return
+        if role == "enrichment":
+            self.enrich()
+            return
+
+        local_now = now.astimezone(self.config.timezone)
+        start_of_day = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        with self.sessions.begin() as session:
+            session.execute(
+                update(Run)
+                .where(Run.status == "queued", Run.source.is_(None), Run.created_at < start_of_day)
+                .values(
+                    status="failed", finished_at=now, error="День обработки завершён до запуска."
+                )
+            )
+            enqueue(session, local_now, scheduled=True)
+            run = next_run(session, now)
+            heartbeat(session, now, f"Обход #{run.id}" if run else "Ожидает задачи")
+        if run:
+            self.ingest(run)
+        if role == "all":
+            self.enrich()
+
+    def ingest(self, run: Run) -> None:
+        now = _now()
+        if run.source is None:
+            try:
+                with self.sessions.begin() as session:
+                    prepare_run(
+                        session,
+                        run.id,
+                        now,
+                        now.astimezone(self.config.timezone).date(),
+                        self.source,
+                    )
+            except SourceError as error:
+                with self.sessions.begin() as session:
+                    current = session.get(Run, run.id)
+                    if current is not None:
+                        retry_or_fail(current, _now(), error)
+                return
+
+        with self.sessions.begin() as session:
+            candidate = next_candidate(session, run.id, now)
+            if candidate is None:
+                finish_run(session, run.id, _now())
+                return
+
+        try:
+            data = self.source.game(candidate.slug)
+        except SourceError as error:
+            with self.sessions.begin() as session:
+                item = session.get(Candidate, candidate.id)
+                if item is not None:
+                    retry_or_fail(item, _now(), error)
+                finish_run(session, run.id, _now())
+            return
+
+        with self.sessions.begin() as session:
+            item = session.get(Candidate, candidate.id)
+            if item is None:
+                return
+            save_game(session, data, _now(), video=self.youtube is not None)
+            item.status = "saved"
+            item.error = None
+            session.flush()
+            finish_run(session, run.id, _now())
+
+    def enrich(self) -> None:
+        now = _now()
+        with self.sessions.begin() as session:
+            job = next_enrichment(session, now)
+            if job is None:
+                heartbeat(session, now, "Ожидает задачи", worker_id=2)
+                return
+            heartbeat(session, now, f"{job.kind}: {job.slug}", worker_id=2)
+
+        try:
+            if job.kind == "video":
+                self.video(job)
+            else:
+                self.reviews(job)
+        except DailyQuota:
+            self.update_job(
+                job, "deferred", error="Исчерпан дневной лимит поиска.", at=_quota_reset(now)
+            )
+        except YouTubeApiError as error:
+            if error.reason in {"quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"}:
+                self.update_job(job, "deferred", error=str(error), at=_quota_reset(now))
+            else:
+                self.fail_job(
+                    job,
+                    SourceError(
+                        str(error),
+                        retryable=error.status is None
+                        or error.status == 429
+                        or error.status >= 500,
+                    ),
+                )
+        except SourceError as error:
+            self.fail_job(job, error)
+
+    def update_job(
+        self,
+        job: Enrichment,
+        status: str,
+        *,
+        result: dict | None = None,
+        input_hash: str | None = None,
+        at: datetime | None = None,
+        error: str | None = None,
+    ) -> None:
+        with self.sessions.begin() as session:
+            row = session.get(Enrichment, (job.slug, job.kind), with_for_update=True)
+            if row is None or row.revision != job.revision:
+                return
+            row.status = status
+            row.available_at = at or _now()
+            row.error = error
+            if result is not None:
+                row.result = result
+                row.updated_at = _now()
+            if input_hash is not None:
+                row.input_hash = input_hash
+
+    def fail_job(self, job: Enrichment, error: SourceError) -> None:
+        with self.sessions.begin() as session:
+            row = session.get(Enrichment, (job.slug, job.kind), with_for_update=True)
+            if row is not None and row.revision == job.revision:
+                retry_or_fail(row, _now(), error)
+
+    def reviews(self, job: Enrichment) -> None:
+        if self.ai is None:
+            self.update_job(
+                job, "deferred", error="AI Studio не настроен.", at=_now() + timedelta(minutes=15)
+            )
+            return
+        with self.sessions.begin() as session:
+            game = session.get(Game, job.slug)
+            if game is None:
+                return
+            platforms = [
+                Rating(row.platform, row.label, row.metascore, row.userscore)
+                for row in game.ratings
+            ]
+        rows = self.source.reviews(job.slug, job.kind, platforms)
+        digest = fingerprint(self.ai.model, job.kind, [asdict(row) for row in rows])
+        if job.input_hash == digest and job.result is not None:
+            self.update_job(job, "completed" if rows else "empty")
+            return
+        if not rows:
+            self.update_job(job, "empty", result={"count": 0}, input_hash=digest)
+            return
+        self.update_job(
+            job, "completed", result=self.ai.review_summary(rows, job.kind), input_hash=digest
+        )
+
+    def video(self, job: Enrichment) -> None:
+        if self.youtube is None:
+            self.update_job(
+                job, "deferred", error="YouTube API не настроен.", at=_now() + timedelta(minutes=15)
+            )
+            return
+        result = dict(job.result or {})
+        if result.get("summary") and job.updated_at and _now() - job.updated_at < timedelta(days=7):
+            self.update_job(job, "completed")
+            return
+        if result.get("summary"):
+            result = {}
+        if "video_id" not in result:
+            with self.sessions.begin() as session:
+                game = session.get(Game, job.slug)
+                if game is None:
+                    return
+                title = game.title
+            selected = self.youtube.find_lets_play(title)
+            if selected is None:
+                self.update_job(job, "empty", result={"searched_at": _now().isoformat()})
+                return
+            result = {**asdict(selected), "url": selected.url, "searched_at": _now().isoformat()}
+            # Persist the selected video before seeking its transcript or calling the model.
+            self.update_job(job, "queued", result=result)
+        cues = self.transcripts.transcript(result["video_id"])
+        if cues is None and self.speech is not None:
+            if "speech_operation" in result:
+                cues = self.speech.result(result["speech_operation"])
+            else:
+                audio = self.transcripts.audio(result["video_id"])
+                if audio:
+                    result["speech_operation"] = self.speech.start(*audio)
+            if "speech_operation" in result and cues is None:
+                self.update_job(
+                    job, "awaiting_transcript", result=result, at=_now() + timedelta(seconds=45)
+                )
+                return
+        if not cues:
+            self.update_job(
+                job,
+                "awaiting_transcript",
+                result=result,
+                at=_now() + timedelta(minutes=15),
+                error="Нет доступной расшифровки выбранного ролика.",
+            )
+            return
+        if self.ai is None:
+            self.update_job(
+                job,
+                "deferred",
+                result=result,
+                error="AI Studio не настроен.",
+                at=_now() + timedelta(minutes=15),
+            )
+            return
+        result["summary"] = self.ai.video_summary(cues)
+        result.pop("speech_operation", None)
+        self.update_job(job, "completed", result=result)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--role", choices=("ingestion", "enrichment"), default="ingestion")
+    role = parser.parse_args().role
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    config = settings()
+    engine = engine_for(config.database_url)
+    try:
+        # Keep the transaction sessions bound to the connection holding the advisory lock.
+        with engine.connect() as connection:
+            owned = connection.scalar(
+                text("SELECT pg_try_advisory_lock(:lock)"),
+                {"lock": ENRICHMENT_LOCK if role == "enrichment" else WORKER_LOCK},
+            )
+            connection.commit()
+            if not owned:
+                LOGGER.info("Another worker owns ingestion; waiting for supervisor restart.")
+                sleep(15)
+                return
+            worker = Worker(sessionmaker(bind=connection, expire_on_commit=False), config)
+            try:
+                while True:
+                    worker.tick(role=role)
+                    sleep(2)
+            finally:
+                worker.close()
+    except KeyboardInterrupt:
+        return
+    finally:
+        # A session advisory lock is released when the physical connection closes.
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

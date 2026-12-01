@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>{% block title %}Game Review Radar{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame bar">
+      <a class="wordmark" href="/">Game Review <span>Radar</span></a>
+      <nav aria-label="Основная навигация">
+        <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>Каталог</a>
+        <a href="/monitor" {% if request.url.path == '/monitor' %}aria-current="page"{% endif %}>Мониторинг</a>
+      </nav>
+    </div>
+  </header>
+  <main class="frame">{% block body %}{% endblock %}</main>
+  <footer class="frame footer">Game Review Radar <span>Данные игр и оценок из Metacritic</span></footer>
+</body>
+</html>

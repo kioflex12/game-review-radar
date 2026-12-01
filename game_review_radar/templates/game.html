@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ game.title }} · Game Review Radar{% endblock %}
+{% macro claim(item, kind_prefix) %}
+  {{ item.text }}
+  {% for number in item.evidence %}<a class="evidence" href="#{{ kind_prefix }}-ref-{{ number }}">[{{ number }}]</a>{% endfor %}
+{% endmacro %}
+{% macro review_section(job, name, kind_prefix) %}
+  <section class="panel section review-section">
+    <h2>{{ name }}</h2>
+    {% if job and job.result and job.result.count %}
+      {% set summary = job.result %}
+      <p class="muted small">Отзывов в выборке: {{ summary.count }}{% if job.updated_at %} · {{ job.updated_at.strftime('%d.%m.%Y %H:%M UTC') }}{% endif %}</p>
+      <p>{{ claim(summary.conclusion, kind_prefix) }}</p>
+      {% for label, claims in [('Понравилось', summary.positive), ('Не понравилось', summary.negative)] %}
+        {% if claims %}<h3>{{ label }}</h3><ul>{% for point in claims %}<li>{{ claim(point, kind_prefix) }}</li>{% endfor %}</ul>{% endif %}
+      {% endfor %}
+      <details>
+        <summary>Источники</summary>
+        <ol class="sources">
+          {% for reference in summary.references %}
+            <li id="{{ kind_prefix }}-ref-{{ reference.id }}"><a href="{{ reference.url }}" rel="noreferrer">{{ reference.platform }} — отзыв {{ reference.id }}</a></li>
+          {% endfor %}
+        </ol>
+      </details>
+      {% if job.status in ['failed', 'deferred'] %}<p class="muted small">Показана последняя успешная выжимка.</p>{% endif %}
+    {% elif job and job.status == 'empty' %}
+      <p class="muted">У Metacritic пока нет текстовых отзывов в этой категории.</p>
+    {% elif job and job.status == 'failed' %}
+      <p class="muted">Выжимку пока не удалось подготовить.</p>
+    {% else %}
+      <p class="muted">Выжимка ожидает обработки.</p>
+    {% endif %}
+  </section>
+{% endmacro %}
+{% block body %}
+  <a class="back" href="/">← Каталог</a>
+  <header class="game-head panel">
+    {% if game.cover %}<img class="game-cover" src="{{ game.cover }}" alt="" referrerpolicy="no-referrer">{% endif %}
+    <div class="game-intro">
+      {% if game.genres %}<p class="tags">{{ game.genres | join(' · ') }}</p>{% endif %}
+      <h1>{{ game.title }}</h1>
+      {% if game.developers %}<p class="muted">Разработчик: {{ game.developers | join(', ') }}</p>{% endif %}
+      <p>{{ game.description or 'Описание пока не добавлено.' }}</p>
+      <a href="https://www.metacritic.com/game/{{ game.slug }}/" rel="noreferrer">Страница Metacritic ↗</a>
+      {% if game.video %}<a class="video-link" href="{{ game.video }}" rel="noreferrer">Видео игры ↗</a>{% endif %}
+    </div>
+  </header>
+  <section class="panel section">
+    <h2>Оценки по платформам</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Платформа</th><th>Metascore / 100</th><th>Userscore / 10</th></tr></thead>
+        <tbody>
+          {% for rating in game.ratings %}
+            <tr><th scope="row">{{ rating.label }}</th><td>{{ rating.metascore if rating.metascore is not none else '—' }}</td><td>{{ rating.userscore if rating.userscore is not none else '—' }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <div class="review-grid">
+    {{ review_section(summaries.get('critics'), 'Отзывы критиков', 'critics') }}
+    {{ review_section(summaries.get('players'), 'Отзывы игроков', 'players') }}
+  </div>
+  {% set video = summaries.get('video') %}
+  {% if video and video.result and video.result.video_id %}
+    <section class="panel section">
+      <h2>Летсплей</h2>
+      <p><a href="{{ video.result.url }}" rel="noreferrer">{{ video.result.title }} ↗</a></p>
+      <p class="muted">{{ video.result.view_count }} просмотров на момент поиска</p>
+      {% if video.result.summary %}
+        <p>{{ video.result.summary.conclusion }}</p>
+        <ul>{% for content, time in video.result.summary.highlights %}
+          <li>{% if time is not none %}<a href="{{ video.result.url }}&amp;t={{ time | int }}s">{{ time | int // 60 }}:{{ '%02d' | format(time | int % 60) }}</a> {% endif %}{{ content }}</li>
+        {% endfor %}</ul>
+      {% else %}
+        <p class="muted">{{ video.error or 'Выжимка ожидает обработки.' }}</p>
+      {% endif %}
+    </section>
+  {% endif %}
+  <section class="panel section">
+    <h2>Похожие игры</h2>
+    {% if related %}
+      <ul class="related">{% for slug, title, reason in related %}
+        <li><a href="/games/{{ slug }}">{{ title }}</a><span class="muted small">{{ reason }}</span></li>
+      {% endfor %}</ul>
+    {% else %}
+      <p class="muted">Похожих игр в каталоге пока нет.</p>
+    {% endif %}
+  </section>
+{% endblock %}
