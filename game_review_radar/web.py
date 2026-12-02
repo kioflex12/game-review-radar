@@ -17,7 +17,7 @@ from .catalog import catalog, similar_games
 from .config import settings
 from .db import Enrichment, Game, engine_for
 from .queue import enqueue, run_snapshot
-from .yandex import VIDEO_OPINION_VERSION, complete_opinion
+from .yandex import VIDEO_OPINION_VERSION, publishable_opinion
 
 ROOT = Path(__file__).parent
 app = FastAPI(title="Game Review Radar", docs_url=None, redoc_url=None)
@@ -126,7 +126,7 @@ def detail(request: Request, slug: str):
             "related": related,
             "headline_scores": headline_scores,
             "video_opinion_version": VIDEO_OPINION_VERSION,
-            "complete_opinion": complete_opinion,
+            "publishable_opinion": publishable_opinion,
         },
     )
 

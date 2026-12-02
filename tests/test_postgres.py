@@ -422,7 +422,7 @@ def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch,
         def video_summary(cues, *, game_title):
             assert cues == [{"text": "I enjoyed the puzzles.", "start": 2.5, "end": 4.5}]
             assert game_title == "Alpha"
-            return {"conclusion": "Автору понравились головоломки.", "opinion_version": 2}
+            return {"conclusion": "Автору понравились головоломки.", "opinion_version": 3}
 
         @staticmethod
         def close():

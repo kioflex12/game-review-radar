@@ -97,6 +97,7 @@ def test_video_opinion_requires_a_finished_sentence(text, complete):
     ("answers", "expected"),
     [
         ([None], None),
+        (["Неприятный голос царапает твой мозг.", None], None),
         (["Автору понравилось, что.", "Автору понравилась тревожная атмосфера."],
          "Автору понравилась тревожная атмосфера."),
     ],
@@ -122,6 +123,6 @@ def test_video_opinion_can_be_absent_and_retries_cut_text(monkeypatch, answers, 
         assert result["conclusion"] == expected
         assert len(prompts) == len(answers)
         if len(answers) == 2:
-            assert "Предыдущий текст был оборван" in prompts[1]
+            assert "Предыдущий текст не прошёл проверку" in prompts[1]
     finally:
         ai.close()
