@@ -348,7 +348,7 @@ def test_video_reuses_selected_video_until_the_transcript_is_ready(sessions, tmp
 
     class Model:
         @staticmethod
-        def video_summary(cues):
+        def video_summary(cues, *, game_title):
             assert cues == [{"text": "I enjoyed the puzzles.", "start": None}]
             return {"conclusion": "Понравились головоломки", "highlights": []}
 
@@ -419,9 +419,10 @@ def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch,
 
     class Model:
         @staticmethod
-        def video_summary(cues):
+        def video_summary(cues, *, game_title):
             assert cues == [{"text": "I enjoyed the puzzles.", "start": 2.5, "end": 4.5}]
-            return {"conclusion": "Понравились головоломки", "highlights": [("Головоломки", 2.5)]}
+            assert game_title == "Alpha"
+            return {"conclusion": "Автору понравились головоломки.", "opinion_version": 2}
 
         @staticmethod
         def close():
@@ -449,7 +450,7 @@ def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch,
         assert f"https://www.youtube.com/watch?v={video_id}" in card.text
         assert "&amp;t=" not in card.text
         assert "Головоломки</li>" not in card.text
-        assert "Понравились головоломки" in card.text
+        assert "Автору понравились головоломки." in card.text
 
 
 def test_review_worker_uses_the_captured_reviews_before_video(sessions):

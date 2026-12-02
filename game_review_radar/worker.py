@@ -29,7 +29,7 @@ from .queue import (
 from .selection import SourceError
 from .supadata import Supadata, UncertainSubmission
 from .transcripts import SpeechKit, TranscriptInputs
-from .yandex import AiStudio, fingerprint
+from .yandex import VIDEO_OPINION_VERSION, AiStudio, fingerprint
 from .youtube import YouTubeApiError, YouTubeClient
 
 LOGGER = logging.getLogger(__name__)
@@ -268,24 +268,26 @@ class Worker:
             )
             return
         result = dict(job.result or {})
-        if result.get("summary") and job.updated_at and _now() - job.updated_at < timedelta(days=7):
+        summary = result.get("summary") or {}
+        current_opinion = summary.get("opinion_version") == VIDEO_OPINION_VERSION
+        if current_opinion and job.updated_at and _now() - job.updated_at < timedelta(days=7):
             self.update_job(job, "completed")
             return
         previous = result
-        if result.get("summary"):
+        if current_opinion:
             result = {}
+        with self.sessions.begin() as session:
+            game = session.get(Game, job.slug)
+            if game is None:
+                return
+            title = game.title
         if "video_id" not in result:
-            with self.sessions.begin() as session:
-                game = session.get(Game, job.slug)
-                if game is None:
-                    return
-                title = game.title
             selected = self.youtube.find_lets_play(title)
             if selected is None:
                 self.update_job(job, "empty", result={"searched_at": _now().isoformat()})
                 return
             result = {**asdict(selected), "url": selected.url, "searched_at": _now().isoformat()}
-            if previous.get("transcript_excerpt") and selected.video_id == previous["video_id"]:
+            if current_opinion and selected.video_id == previous["video_id"]:
                 self.update_job(job, "completed", result={**previous, **result})
                 return
             # Persist the selected video before seeking its transcript or calling the model.
@@ -343,7 +345,7 @@ class Worker:
                 error="Нет доступной расшифровки выбранного ролика.",
             )
             return
-        result["summary"] = self.ai.video_summary(cues)
+        result["summary"] = self.ai.video_summary(cues, game_title=title)
         result.pop("speech_operation", None)
         result.pop("supadata_cues", None)
         result.pop("supadata_submitting", None)

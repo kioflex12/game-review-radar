@@ -80,8 +80,13 @@
     <section class="panel section">
       <h2>Мнение автора летсплея</h2>
       {% if video.result and video.result.video_id %}
-        {% if video.result.summary %}
-          <p>{{ video.result.summary.conclusion }}</p>
+        {% set opinion = video.result.summary %}
+        {% if opinion and opinion.opinion_version == video_opinion_version %}
+          {% if opinion.conclusion and complete_opinion(opinion.conclusion) %}
+            <p>{{ opinion.conclusion }}</p>
+          {% else %}
+            <p class="muted">В доступном фрагменте автор не высказал явной оценки игры.</p>
+          {% endif %}
           {% if video.result.transcript_excerpt %}
             <p class="muted small">Заключение основано на фрагменте записи.</p>
           {% endif %}
