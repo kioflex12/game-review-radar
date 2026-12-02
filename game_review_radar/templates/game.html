@@ -81,8 +81,8 @@
       <h2>Мнение автора летсплея</h2>
       {% if video.result and video.result.video_id %}
         {% set opinion = video.result.summary %}
-        {% if opinion and opinion.opinion_version == video_opinion_version %}
-          {% if opinion.conclusion and publishable_opinion(opinion.conclusion) %}
+        {% if opinion and opinion.opinion_version == video_opinion_version and (opinion.conclusion is none or publishable_opinion(opinion.conclusion)) %}
+          {% if opinion.conclusion %}
             <p>{{ opinion.conclusion }}</p>
           {% else %}
             <p class="muted">В доступном фрагменте автор не высказал явной оценки игры.</p>

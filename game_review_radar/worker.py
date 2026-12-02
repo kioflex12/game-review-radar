@@ -29,7 +29,7 @@ from .queue import (
 from .selection import SourceError
 from .supadata import Supadata, UncertainSubmission
 from .transcripts import SpeechKit, TranscriptInputs
-from .yandex import VIDEO_OPINION_VERSION, AiStudio, fingerprint
+from .yandex import VIDEO_OPINION_VERSION, AiStudio, fingerprint, publishable_opinion
 from .youtube import YouTubeApiError, YouTubeClient
 
 LOGGER = logging.getLogger(__name__)
@@ -269,7 +269,10 @@ class Worker:
             return
         result = dict(job.result or {})
         summary = result.get("summary") or {}
-        current_opinion = summary.get("opinion_version") == VIDEO_OPINION_VERSION
+        conclusion = summary.get("conclusion")
+        current_opinion = summary.get("opinion_version") == VIDEO_OPINION_VERSION and (
+            conclusion is None or publishable_opinion(conclusion)
+        )
         if current_opinion and job.updated_at and _now() - job.updated_at < timedelta(days=7):
             self.update_job(job, "completed")
             return
