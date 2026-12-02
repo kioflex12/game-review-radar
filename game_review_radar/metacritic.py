@@ -134,11 +134,13 @@ def parse_game(doc: HtmlElement, slug: str) -> GameData:
     if canonical.path and canonical.path.rstrip("/") != f"/game/{slug}":
         raise SourceError("Game page identity did not match the requested game")
     dev = _first(hero, "hero-summary-developer")
-    developers = (
-        tuple(dict.fromkeys(_text(node) for node in dev.xpath(".//a") if _text(node)))
-        if dev is not None
-        else ()
-    )
+    developer_names = []
+    if dev is not None:
+        for node in dev.xpath("./p/*[self::a or self::span] | ./a | ./span"):
+            name = _text(node).strip(" ,")
+            if name and name not in ("Developer:", "Developers:"):
+                developer_names.append(name)
+    developers = tuple(dict.fromkeys(developer_names))
     genre = meta.get("genre") or []
     genres = (
         (genre,)
@@ -146,22 +148,26 @@ def parse_game(doc: HtmlElement, slug: str) -> GameData:
         else tuple(item for item in genre if isinstance(item, str))
     )
     image = meta.get("image")
-    if isinstance(image, dict):
-        image = image.get("url")
-    if isinstance(image, list):
-        image = next((value for value in image if _url(value)), None)
-    if not image:
-        images = hero.xpath('.//img[contains(@src, "/catalog/")]/@src')
-        image = images[0] if images else None
-    trailer = meta.get("trailer")
-    if isinstance(trailer, list):
-        trailer = next((item for item in trailer if isinstance(item, dict)), None)
-    video = None
-    if isinstance(trailer, dict):
-        video = next(
-            (link for key in ("embedUrl", "contentUrl", "url") if (link := _url(trailer.get(key)))),
-            None,
-        )
+    if not isinstance(image, list):
+        image = [image]
+    # The card image uses the site's uncropped asset when it is available.
+    assets = hero.xpath('.//img[contains(@src, "/catalog/")]/@src')
+    assets += [entry.get("url") if isinstance(entry, dict) else entry for entry in image]
+    cover = next((link for value in assets if (link := _url(value))), None)
+
+    trailers = meta.get("trailer")
+    if not isinstance(trailers, list):
+        trailers = [trailers]
+    video = next(
+        (
+            link
+            for trailer in trailers
+            if isinstance(trailer, dict)
+            for key in ("embedUrl", "contentUrl", "url")
+            if (link := _url(trailer.get(key)))
+        ),
+        None,
+    )
 
     platforms: dict[str, Rating] = {}
     for card in _nodes(doc, "product-score-card"):
@@ -206,7 +212,7 @@ def parse_game(doc: HtmlElement, slug: str) -> GameData:
         slug,
         title,
         str(meta.get("description") or _text(_first(hero, "hero-summary"))),
-        _url(image),
+        cover,
         video,
         developers,
         genres,

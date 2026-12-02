@@ -121,3 +121,23 @@ def test_review_score_is_verified_on_the_requested_platform():
     assert reviews[0].url == source
     with pytest.raises(SourceError):
         parse_review_page(doc, "user", Rating("playstation-5", "PlayStation 5", None, None), source)
+
+def test_card_reads_unlinked_studios_and_uses_uncropped_source_cover():
+    doc = html.fromstring("""
+    <script type="application/ld+json">
+      {"@type":"VideoGame","name":"Checklist","gamePlatform":["PC"],
+       "image":{"url":"/a/social-crop.jpg"},
+       "trailer":[{"url":"javascript:bad()"},{"url":"/game/checklist/videos/launch/"}]}
+    </script>
+    <div data-testid="product-hero">
+      <h1 data-testid="hero-title">Checklist</h1>
+      <div data-testid="hero-summary-developer">
+        <p><span>Developer:</span><span>Studio A</span>, <a href="/company/studio-b/">Studio B</a></p>
+      </div>
+      <img src="/a/img/catalog/full.jpg?fit=contain">
+    </div>
+    """)
+    card = parse_game(doc, "checklist")
+    assert card.developers == ("Studio A", "Studio B")
+    assert card.cover == "https://www.metacritic.com/a/img/catalog/full.jpg?fit=contain"
+    assert card.video == "https://www.metacritic.com/game/checklist/videos/launch/"
