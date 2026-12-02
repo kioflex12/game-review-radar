@@ -10,6 +10,12 @@
 
 PostgreSQL доступен внутри Compose. Alembic применяет миграции перед стартом web и воркеров. Импорт, анализ отзывов и видео работают в отдельных воркерах. Диагностика: `docker compose logs --tail=80 web worker enrichment`.
 
+## Обновление стенда
+
+На сервере выполните `sudo /usr/local/sbin/game-review-radar-redeploy`. Команда берёт `origin/main` из Git-репозитория в `/opt/game-review-radar`, собирает образы, ждёт готовности контейнеров и записывает SHA развёрнутой версии в `.deployed-commit`. Файл `.env`, каталог `transcripts/` и тома Compose используются между развёртываниями.
+
+Для новой установки клонируйте репозиторий в `/opt/game-review-radar` с веткой `main`, подготовьте `.env` и установите команду через `sudo install -m 0755 /opt/game-review-radar/ops/redeploy.sh /usr/local/sbin/game-review-radar-redeploy`.
+
 ## Подключение источников
 
 - **Metacritic.** Установите `METACRITIC_ENABLED=true` для запуска часового сбора с публичных страниц. По умолчанию импорт выключен. Когда он выключен, каталог честно показывает состояние источника, а ручной запуск отвечает соответствующим статусом. Для начала используйте часовой пояс `Europe/Moscow`.

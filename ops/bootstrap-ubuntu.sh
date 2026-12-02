@@ -8,7 +8,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -o Acquire::Retries=3
-apt-get install -y --no-install-recommends docker.io docker-compose-v2 ca-certificates
+apt-get install -y --no-install-recommends docker.io docker-compose-v2 ca-certificates git
 systemctl enable --now docker
 install -d -m 0750 /opt/game-review-radar
 
