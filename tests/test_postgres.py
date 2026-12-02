@@ -296,7 +296,9 @@ def test_review_failure_keeps_prior_result_and_other_audience_completes(sessions
         @staticmethod
         def reviews(slug, kind, platforms):
             assert slug == "alpha" and platforms[0].platform == "pc"
-            return [Review(kind, "https://example.test/review", "PC")]
+            return [Review(kind, "https://example.test/review", "PC")], {
+                "pc": 81 if kind == "critics" else 8.4,
+            }
 
         @staticmethod
         def close():
@@ -328,8 +330,18 @@ def test_review_failure_keeps_prior_result_and_other_audience_completes(sessions
         players = session.get(Enrichment, ("alpha", "players"))
         assert critics.status == "queued" and critics.attempts == 1
         assert critics.result["conclusion"]["text"] == "Previous"
+        assert critics.source_reviews[0]["text"] == "critics"
         assert players.status == "completed"
         assert players.result["conclusion"]["text"] == "Player result"
+        game = session.get(Game, "alpha")
+        assert game.ratings[0].metascore == 81 and game.ratings[0].userscore == 8.4
+        save_game(
+            session,
+            GameData("alpha", "Alpha", "Puzzle", ratings=(Rating("pc", "PC", None, None),)),
+            NOW,
+            video=False,
+        )
+        assert game.ratings[0].metascore == 81 and game.ratings[0].userscore == 8.4
 
 
 def test_video_reuses_selected_video_until_the_transcript_is_ready(sessions, tmp_path):

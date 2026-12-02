@@ -9,7 +9,7 @@ from sqlalchemy import text, update
 from sqlalchemy.orm import sessionmaker
 
 from .config import Settings, settings
-from .db import Candidate, Enrichment, Game, Run, YouTubeQuota, engine_for
+from .db import Candidate, Enrichment, Game, PlatformScore, Run, YouTubeQuota, engine_for
 from .domain import Rating, Review
 from .metacritic import Metacritic
 from .queue import (
@@ -234,24 +234,35 @@ class Worker:
                 retry_or_fail(row, _now(), error)
 
     def reviews(self, job: Enrichment) -> None:
+        if job.source_reviews is not None:
+            rows = [Review(**row) for row in job.source_reviews]
+        else:
+            with self.sessions.begin() as session:
+                game = session.get(Game, job.slug)
+                if game is None:
+                    return
+                platforms = [
+                    Rating(row.platform, row.label, row.metascore, row.userscore)
+                    for row in game.ratings
+                ]
+            rows, scores = self.source.reviews(job.slug, job.kind, platforms)
+            with self.sessions.begin() as session:
+                current = session.get(Enrichment, (job.slug, job.kind), with_for_update=True)
+                if current is None or current.revision != job.revision:
+                    return
+                for platform, score in scores.items():
+                    rating = session.get(PlatformScore, (job.slug, platform))
+                    if rating is not None:
+                        if job.kind == "critics":
+                            rating.metascore = int(score) if score is not None else None
+                        else:
+                            rating.userscore = score
+                current.source_reviews = [asdict(row) for row in rows]
         if self.ai is None:
             self.update_job(
                 job, "deferred", error="AI Studio не настроен.", at=_now() + timedelta(minutes=15)
             )
             return
-        with self.sessions.begin() as session:
-            game = session.get(Game, job.slug)
-            if game is None:
-                return
-            platforms = [
-                Rating(row.platform, row.label, row.metascore, row.userscore)
-                for row in game.ratings
-            ]
-        rows = (
-            [Review(**row) for row in job.source_reviews]
-            if job.source_reviews is not None
-            else self.source.reviews(job.slug, job.kind, platforms)
-        )
         digest = fingerprint(self.ai.model, job.kind, [asdict(row) for row in rows])
         if job.input_hash == digest and job.result is not None:
             self.update_job(job, "completed" if rows else "empty")

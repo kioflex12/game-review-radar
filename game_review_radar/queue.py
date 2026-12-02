@@ -14,6 +14,7 @@ ENRICHMENT_LOCK = 7811503
 VIDEO_LOCK = 7811504
 ACTIVE_RUNS = ("queued", "running")
 MAX_ATTEMPTS = 3
+CARD_IMPORT_ATTEMPTS = 5
 IMPORT_START_ATTEMPTS = 6
 
 
@@ -98,7 +99,11 @@ def retry_or_fail(item: Candidate | Enrichment | Run, now: datetime, error: Sour
     item.attempts += 1
     item.error = str(error)
     starting_import = isinstance(item, Run) and item.source is None
-    limit = IMPORT_START_ATTEMPTS if starting_import else MAX_ATTEMPTS
+    limit = MAX_ATTEMPTS
+    if starting_import:
+        limit = IMPORT_START_ATTEMPTS
+    elif isinstance(item, Candidate):
+        limit = CARD_IMPORT_ATTEMPTS
     if error.retryable and item.attempts < limit:
         delay = error.retry_after if error.retry_after is not None else 10 * (2**item.attempts)
         item.status = "queued"
@@ -121,6 +126,8 @@ def finish_run(session: Session, run_id: int, now: datetime) -> None:
 
 
 def save_game(session: Session, data: GameData, now: datetime, *, video: bool) -> None:
+    kinds = ("critics", "players", "video") if video else ("critics", "players")
+    jobs = {kind: session.get(Enrichment, (data.slug, kind), with_for_update=True) for kind in kinds}
     game = session.get(Game, data.slug)
     if game is None:
         game = Game(slug=data.slug)
@@ -143,19 +150,20 @@ def save_game(session: Session, data: GameData, now: datetime, *, video: bool) -
             row = PlatformScore(platform=rating.platform)
             game.ratings.append(row)
         row.label = rating.label
-        row.metascore = rating.metascore
-        row.userscore = rating.userscore
+        if rating.metascore is not None or data.critic_reviews is not None:
+            row.metascore = rating.metascore
+        if rating.userscore is not None or data.player_reviews is not None:
+            row.userscore = rating.userscore
     session.flush()
     samples = {"critics": data.critic_reviews, "players": data.player_reviews}
-    for kind in ("critics", "players", "video") if video else ("critics", "players"):
-        job = session.get(Enrichment, (data.slug, kind), with_for_update=True)
+    for kind, job in jobs.items():
         if job is None:
             job = Enrichment(slug=data.slug, kind=kind, revision=0)
             session.add(job)
         if kind in samples:
             sample = samples[kind]
             job.source_reviews = [asdict(review) for review in sample] if sample is not None else None
-        if job.status in ("awaiting_transcript", "deferred"):
+        if kind == "video" and job.status in ("awaiting_transcript", "deferred"):
             continue
         job.revision += 1
         job.status = "queued"

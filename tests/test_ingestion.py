@@ -4,7 +4,13 @@ import pytest
 from lxml import html
 
 from game_review_radar.domain import DailySelection, Rating, SourcePage
-from game_review_radar.metacritic import parse_browse, parse_game, parse_home, parse_review_page
+from game_review_radar.metacritic import (
+    Metacritic,
+    parse_browse,
+    parse_game,
+    parse_home,
+    parse_review_page,
+)
 from game_review_radar.selection import SourceError, select_batch
 
 
@@ -141,3 +147,36 @@ def test_card_reads_unlinked_studios_and_uses_uncropped_source_cover():
     assert card.developers == ("Studio A", "Studio B")
     assert card.cover == "https://www.metacritic.com/a/img/catalog/full.jpg?fit=contain"
     assert card.video == "https://www.metacritic.com/game/checklist/videos/launch/"
+
+
+def test_ios_platform_alias_is_deduplicated_and_uses_the_working_review_url(monkeypatch):
+    game_page = html.fromstring("""
+    <script type="application/ld+json">
+      {"@type":"VideoGame","name":"Checklist","gamePlatform":["iOS (iPhone/iPad)"]}
+    </script>
+    <div data-testid="product-hero">
+      <div data-testid="global-score-wrapper"><a href="?platform=ios-iphoneipad">iOS</a></div>
+    </div>
+    """)
+    review_page = html.fromstring("""
+    <p data-testid="subpage-header-platform">iOS (iPhone/iPad)</p>
+    <div data-testid="score-card-overview" aria-label="User score 7.7 out of 10"></div>
+    """)
+    calls = []
+
+    def read(path, params=None):
+        calls.append((path, params))
+        return review_page if params else game_page
+
+    source = Metacritic()
+    monkeypatch.setattr(source, "_read", read)
+    try:
+        game = source.game("checklist")
+        assert game.ratings == (Rating("ios-iphoneipad", "iOS (iPhone/iPad)", None, None),)
+        assert calls == [("/game/checklist/", None)]
+        assert source.reviews("checklist", "players", list(game.ratings)) == (
+            [], {"ios-iphoneipad": 7.7}
+        )
+        assert calls[-1] == ("/game/checklist/user-reviews/", {"platform": "ios-iphoneipad"})
+    finally:
+        source.close()

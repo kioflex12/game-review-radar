@@ -2,7 +2,6 @@ import json
 import re
 import ssl
 from collections.abc import Iterator
-from dataclasses import replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from itertools import zip_longest
@@ -121,7 +120,8 @@ def _score(node: HtmlElement, kind: str) -> int | float | None:
 
 
 def _platform_slug(label: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-")
+    slug = re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-")
+    return "ios-iphoneipad" if slug == "ios-iphone-ipad" else slug
 
 
 def parse_game(doc: HtmlElement, slug: str) -> GameData:
@@ -172,10 +172,11 @@ def parse_game(doc: HtmlElement, slug: str) -> GameData:
     platforms: dict[str, Rating] = {}
     for card in _nodes(doc, "product-score-card"):
         target = urlsplit(card.get("href") or card.get("to") or "")
-        platform = parse_qs(target.query).get("platform", [""])[0]
+        raw_platform = parse_qs(target.query).get("platform", [""])[0]
         labels = card.xpath('.//*[contains(@class, "i-mc-platform:")]/@title')
-        if not _PLATFORM.fullmatch(platform):
+        if not _PLATFORM.fullmatch(raw_platform):
             continue
+        platform = _platform_slug(raw_platform)
         label = (labels[0] if labels else platform.replace("-", " ").title()).strip()
         meta_score = _score(card, "critic")
         platforms[platform] = Rating(
@@ -184,8 +185,11 @@ def parse_game(doc: HtmlElement, slug: str) -> GameData:
     for wrapper in _nodes(hero, "global-score-wrapper"):
         links = wrapper.xpath(".//a/@href")
         for href in links:
-            platform = parse_qs(urlsplit(href).query).get("platform", [""])[0]
-            if platform in platforms or not _PLATFORM.fullmatch(platform):
+            raw_platform = parse_qs(urlsplit(href).query).get("platform", [""])[0]
+            if not _PLATFORM.fullmatch(raw_platform):
+                continue
+            platform = _platform_slug(raw_platform)
+            if platform in platforms:
                 continue
             labels = meta.get("gamePlatform") or []
             labels = [labels] if isinstance(labels, str) else labels
@@ -226,7 +230,7 @@ def parse_review_page(
     header = _text(_first(doc, "subpage-header-platform"))
     if not header or _platform_slug(header) not in {
         _platform_slug(platform.label),
-        platform.platform,
+        _platform_slug(platform.platform),
     }:
         raise SourceError(f"Metacritic returned a different platform than {platform.label}")
     overview = _first(doc, "score-card-overview")
@@ -305,40 +309,26 @@ class Metacritic:
         self, slug: str, kind: str, platform: Rating
     ) -> tuple[int | float | None, list[Review]]:
         path = f"/game/{slug}/{kind}-reviews/"
-        params = {"platform": platform.platform}
+        params = {"platform": _platform_slug(platform.platform)}
         url = str(self.http.build_request("GET", path, params=params).url)
         return parse_review_page(self._read(path, params), kind, platform, url)
 
     def game(self, slug: str) -> GameData:
         if not _GAME_PATH.fullmatch(f"/game/{slug}/"):
             raise SourceError("Invalid Metacritic game identifier", retryable=False)
-        data = parse_game(self._read(f"/game/{slug}/"), slug)
-        score_rows = []
-        critic_pages = []
-        player_pages = []
-        for platform in data.ratings:
-            metascore, critics = self._reviews(slug, "critic", platform)
-            userscore, players = self._reviews(slug, "user", platform)
-            critic_pages.append(critics)
-            player_pages.append(players)
-            score_rows.append(
-                replace(
-                    platform,
-                    metascore=int(metascore) if metascore is not None else None,
-                    userscore=userscore,
-                )
-            )
-        return replace(
-            data,
-            ratings=tuple(score_rows),
-            critic_reviews=tuple(_select_reviews(critic_pages)),
-            player_reviews=tuple(_select_reviews(player_pages)),
-        )
+        return parse_game(self._read(f"/game/{slug}/"), slug)
 
-    def reviews(self, slug: str, kind: str, platforms: list[Rating]) -> list[Review]:
+    def reviews(
+        self, slug: str, kind: str, platforms: list[Rating]
+    ) -> tuple[list[Review], dict[str, int | float | None]]:
         audience = "critic" if kind == "critics" else "user"
-        pages = [self._reviews(slug, audience, platform)[1] for platform in platforms]
-        return _select_reviews(pages)
+        pages = []
+        scores = {}
+        for platform in platforms:
+            score, rows = self._reviews(slug, audience, platform)
+            pages.append(rows)
+            scores[platform.platform] = score
+        return _select_reviews(pages), scores
 
 
 def _select_reviews(pages: list[list[Review]]) -> list[Review]:
