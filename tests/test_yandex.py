@@ -125,6 +125,6 @@ def test_video_opinion_can_be_absent_and_retries_cut_text(monkeypatch, answers, 
         assert result["conclusion"] == expected
         assert len(prompts) == len(answers)
         if len(answers) == 2:
-            assert "Предыдущий текст не прошёл проверку" in prompts[1]
+            assert "Предыдущий ответ не прошёл проверку" in prompts[1]
     finally:
         ai.close()

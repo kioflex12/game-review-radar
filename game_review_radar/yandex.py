@@ -28,6 +28,10 @@ _GAME_ASPECT = re.compile(
 Model = TypeVar("Model", bound=BaseModel)
 
 
+class InvalidModelSummary(SourceError):
+    """AI Studio returned malformed structured output or invalid evidence."""
+
+
 class Claim(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=280)
@@ -130,11 +134,11 @@ class AiStudio:
             parsed = shape.model_validate_json(choice["message"]["text"])
             version = str(result.get("modelVersion") or self.model)
         except (ValueError, KeyError, TypeError, IndexError, ValidationError):
-            raise SourceError("AI Studio did not return a valid summary") from None
+            raise InvalidModelSummary("AI Studio did not return a valid summary") from None
         if isinstance(parsed, (ReviewSummary, VideoSummary)) and not evidence_is_valid(
             parsed, len(inputs)
         ):
-            raise SourceError("AI Studio cited evidence outside the supplied material")
+            raise InvalidModelSummary("AI Studio cited evidence outside the supplied material")
         return parsed, version
 
     def review_summary(self, reviews: list[Review], kind: str) -> dict:
@@ -168,8 +172,12 @@ class AiStudio:
         }
 
     def _video_opinion(self, instruction: str, inputs: list[dict]) -> tuple[str | None, str]:
-        for correction in ("", " Предыдущий текст не прошёл проверку. Начни с «Автору» или «Автор» и закончи фразу."):
-            summary, version = self.generate(VideoSummary, instruction + correction, inputs)
+        version = self.model
+        for correction in ("", " Предыдущий ответ не прошёл проверку. Верни JSON по схеме, используй только ID из входных данных. Начни с «Автору» или «Автор» и закончи фразу."):
+            try:
+                summary, version = self.generate(VideoSummary, instruction + correction, inputs)
+            except InvalidModelSummary:
+                continue
             if summary.conclusion is None:
                 return None, version
             text = summary.conclusion.text.strip()
