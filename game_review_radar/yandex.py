@@ -65,10 +65,12 @@ def complete_opinion(text: str) -> bool:
     return not _DANGLING_END.search(ending[:-1].rstrip())
 
 
+def intro_only(text: str) -> bool:
+    return bool(_INTRO_REACTION.search(text)) and not _GAME_ASPECT.search(text)
+
+
 def publishable_opinion(text: str) -> bool:
-    if _INTRO_REACTION.search(text) and not _GAME_ASPECT.search(text):
-        return False
-    return bool(_OPINION_ATTRIBUTION.match(text)) and complete_opinion(text)
+    return bool(_OPINION_ATTRIBUTION.match(text)) and complete_opinion(text) and not intro_only(text)
 
 
 def evidence_is_valid(summary: ReviewSummary | VideoSummary, count: int) -> bool:
@@ -171,9 +173,11 @@ class AiStudio:
             if summary.conclusion is None:
                 return None, version
             text = summary.conclusion.text.strip()
+            if intro_only(text):
+                return None, version
             if publishable_opinion(text):
                 return text, version
-        raise SourceError("AI Studio вернула незавершённое или неатрибутированное мнение.")
+        return None, version
 
     def video_summary(self, cues: list[dict], *, game_title: str) -> dict:
         opinions: list[str] = []
@@ -201,7 +205,7 @@ class AiStudio:
                 opinions.append(opinion)
         conclusion = opinions[0] if opinions else None
         if len(opinions) > 1:
-            conclusion, version = self._video_opinion(
+            combined, version = self._video_opinion(
                 "Объедини подтверждённые впечатления автора о самой игре в одно или два "
                 "законченных предложения на русском. Передай оценку и её причины. Не добавляй "
                 "новых фактов, действий игрока, цитат персонажей или описания стрима. "
@@ -210,6 +214,7 @@ class AiStudio:
                 "Старайся уложиться в 250 знаков, завершая фразы.",
                 [{"id": index, "text": opinion} for index, opinion in enumerate(opinions, 1)],
             )
+            conclusion = combined or conclusion
         return {
             "conclusion": conclusion,
             "model_version": version,
