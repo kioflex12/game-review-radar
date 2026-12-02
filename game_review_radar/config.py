@@ -41,6 +41,9 @@ class Settings:
     supadata_native_enabled: bool = field(
         default_factory=lambda: getenv("SUPADATA_NATIVE_ENABLED", "false").strip().lower() == "true"
     )
+    supadata_auto_enabled: bool = field(
+        default_factory=lambda: getenv("SUPADATA_AUTO_ENABLED", "false").strip().lower() == "true"
+    )
     supadata_video_ids: frozenset[str] = field(
         default_factory=lambda: frozenset(
             getenv("SUPADATA_VIDEO_IDS", "").replace(",", " ").split()

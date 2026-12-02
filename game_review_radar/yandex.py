@@ -11,7 +11,7 @@ from .selection import SourceError
 
 _MODEL_ENDPOINT = "https://ai.api.cloud.yandex.net/foundationModels/v1/completion"
 _SCHEMA_VERSION = "2026-12-01"
-VIDEO_OPINION_VERSION = 3
+VIDEO_OPINION_VERSION = 4
 _DANGLING_END = re.compile(
     r"\b(?:а|без|бы|в|во|для|до|за|и|из|или|к|как|ко|ли|между|на|над|не|"
     r"ни|но|о|об|от|перед|по|под|после|при|про|с|со|у|хотя|чем|что|чтобы|"
@@ -182,8 +182,8 @@ class AiStudio:
     def video_summary(self, cues: list[dict], *, game_title: str) -> dict:
         opinions: list[str] = []
         version = self.model
-        for start in range(0, len(cues), 24):
-            chunk = cues[start : start + 24]
+        for start in range(0, len(cues), 48):
+            chunk = cues[start : start + 48]
             inputs = [{"id": index, "text": item["text"]} for index, item in enumerate(chunk, 1)]
             inputs[0]["game_title"] = game_title
             opinion, version = self._video_opinion(
@@ -203,18 +203,23 @@ class AiStudio:
             )
             if opinion is not None:
                 opinions.append(opinion)
+        while len(opinions) > 1:
+            merged = []
+            for start in range(0, len(opinions), 16):
+                batch = opinions[start : start + 16]
+                if len(batch) == 1:
+                    merged.append(batch[0])
+                    continue
+                combined, version = self._video_opinion(
+                    "Объедини подтверждённые оценки автора о самой игре в одно или два "
+                    "законченных предложения. Передай оценку и причины, сохрани различия "
+                    "между похвалой и замечаниями. Опирайся на все части и не добавляй фактов. "
+                    "Начни с «Автору» или «Автор», укажи ID и верни JSON по схеме.",
+                    [{"id": index, "text": text} for index, text in enumerate(batch, 1)],
+                )
+                merged.append(combined or batch[0])
+            opinions = merged
         conclusion = opinions[0] if opinions else None
-        if len(opinions) > 1:
-            combined, version = self._video_opinion(
-                "Объедини подтверждённые впечатления автора о самой игре в одно или два "
-                "законченных предложения на русском. Передай оценку и её причины. Не добавляй "
-                "новых фактов, действий игрока, цитат персонажей или описания стрима. "
-                "Не используй реакцию на заставку или логотип как оценку игры. Начни "
-                "с «Автору» или «Автор». Ссылайся на ID. "
-                "Старайся уложиться в 250 знаков, завершая фразы.",
-                [{"id": index, "text": opinion} for index, opinion in enumerate(opinions, 1)],
-            )
-            conclusion = combined or conclusion
         return {
             "conclusion": conclusion,
             "model_version": version,

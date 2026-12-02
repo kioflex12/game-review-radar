@@ -10,11 +10,14 @@ from .selection import SourceError
 _ENDPOINT = "https://api.supadata.ai/v1/transcript"
 _VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,120}")
-_EXCERPT_MS = 300_000
 
 
 class UncertainSubmission(SourceError):
     """The provider may have accepted the request and counted it against the quota."""
+
+
+class SupadataQuota(SourceError):
+    """The provider has temporarily rejected requests for this account."""
 
 
 class Supadata:
@@ -34,6 +37,8 @@ class Supadata:
         status = response.status_code
         if status == 206:
             return status, {}
+        if status == 429:
+            raise SupadataQuota("Supadata ограничила запросы на расшифровку.")
         if status not in (200, 202):
             message = (
                 "Бесплатные кредиты Supadata закончились."
@@ -70,7 +75,7 @@ class Supadata:
                 return job_id
             raise UncertainSubmission("Supadata не вернула ID принятого запроса.")
         try:
-            return _excerpt(data)
+            return _transcript(data)
         except SourceError as error:
             raise UncertainSubmission(str(error)) from None
 
@@ -85,10 +90,10 @@ class Supadata:
             raise SourceError("Supadata не смогла распознать речь.", retryable=False)
         if status != "completed":
             raise SourceError("Supadata вернула неизвестный статус.")
-        return _excerpt(data.get("result"))
+        return _transcript(data.get("result"))
 
 
-def _excerpt(data: object) -> list[dict]:
+def _transcript(data: object) -> list[dict]:
     if not isinstance(data, dict) or not isinstance(data.get("content"), list):
         raise SourceError("Supadata не вернула фрагменты речи с таймкодами.")
     cues = []
@@ -97,7 +102,7 @@ def _excerpt(data: object) -> list[dict]:
             text = chunk["text"].strip()
             offset = float(chunk["offset"])
             end = offset + float(chunk["duration"])
-            if text and isfinite(offset) and isfinite(end) and 0 <= offset < end <= _EXCERPT_MS:
+            if text and isfinite(offset) and isfinite(end) and 0 <= offset < end:
                 cues.append({"start": offset / 1000, "end": end / 1000, "text": text})
     except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
         raise SourceError("Supadata вернула некорректные фрагменты речи.") from None

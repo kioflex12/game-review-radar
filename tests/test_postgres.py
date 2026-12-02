@@ -376,7 +376,7 @@ def test_video_reuses_selected_video_until_the_transcript_is_ready(sessions, tmp
         assert job.result["summary"]["conclusion"] == "Понравились головоломки"
 
 
-def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch, tmp_path):
+def test_supadata_polls_same_video_and_keeps_late_speech(sessions, monkeypatch, tmp_path):
     video_id = "testvideo01"
     monkeypatch.setenv("SUPADATA_VIDEO_IDS", video_id)
     monkeypatch.setenv("SUPADATA_API_KEY", "fixture-key")
@@ -420,9 +420,12 @@ def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch,
     class Model:
         @staticmethod
         def video_summary(cues, *, game_title):
-            assert cues == [{"text": "I enjoyed the puzzles.", "start": 2.5, "end": 4.5}]
+            assert cues == [
+                {"text": "I enjoyed the puzzles.", "start": 2.5, "end": 4.5},
+                {"text": "Late speech", "start": 500.0, "end": 502.0},
+            ]
             assert game_title == "Alpha"
-            return {"conclusion": "Автору понравились головоломки.", "opinion_version": 3}
+            return {"conclusion": "Автору понравились головоломки.", "opinion_version": 4}
 
         @staticmethod
         def close():
@@ -444,6 +447,9 @@ def test_supadata_polls_same_video_and_fences_the_excerpt(sessions, monkeypatch,
             job.available_at = NOW
 
     assert len(calls) == 3
+    with sessions.begin() as session:
+        saved = session.get(Enrichment, ("alpha", "video")).result["video_transcript"]
+        assert saved["video_id"] == video_id and saved["cues"][-1]["start"] == 500.0
     with TestClient(app) as client:
         card = client.get("/games/alpha")
         assert "Мнение автора летсплея" in card.text

@@ -27,7 +27,7 @@ from .queue import (
     save_game,
 )
 from .selection import SourceError
-from .supadata import Supadata, UncertainSubmission
+from .supadata import Supadata, SupadataQuota, UncertainSubmission
 from .transcripts import SpeechKit, TranscriptInputs
 from .yandex import VIDEO_OPINION_VERSION, AiStudio, fingerprint, publishable_opinion
 from .youtube import YouTubeApiError, YouTubeClient
@@ -198,6 +198,8 @@ class Worker:
                         or error.status >= 500,
                     ),
                 )
+        except SupadataQuota as error:
+            self.update_job(job, "deferred", error=str(error), at=_now() + timedelta(hours=2))
         except SourceError as error:
             self.fail_job(job, error)
 
@@ -305,7 +307,10 @@ class Worker:
             )
             return
         video_id = result["video_id"]
-        cues = self.transcripts.transcript(video_id)
+        stored = result.get("video_transcript") or {}
+        cues = stored.get("cues") if stored.get("video_id") == video_id else None
+        if cues is None:
+            cues = self.transcripts.transcript(video_id)
         if cues is None and self.speech is not None:
             if "speech_operation" in result:
                 cues = self.speech.result(result["speech_operation"])
@@ -318,12 +323,28 @@ class Worker:
                     job, "awaiting_transcript", result=result, at=_now() + timedelta(seconds=45)
                 )
                 return
-        mode = "auto" if video_id in self.config.supadata_video_ids else "native"
+        native_missing = result.get("supadata_mode") == "native" and result.get("supadata_cues") == []
+        can_generate = self.config.supadata_auto_enabled or video_id in self.config.supadata_video_ids
+        mode = "auto" if can_generate and (
+            native_missing or result.get("supadata_mode") == "auto"
+            or not self.config.supadata_native_enabled
+            or video_id in self.config.supadata_video_ids
+        ) else "native"
         if cues is None and self.supadata and (mode == "auto" or self.config.supadata_native_enabled):
-            cues = self.supadata_excerpt(job, result, self.supadata, mode=mode)
+            cues = self.supadata_transcript(job, result, self.supadata, mode=mode)
             if cues is None:
                 return
             if not cues:
+                if mode == "native" and can_generate:
+                    result["supadata_cues"] = []
+                    self.update_job(
+                        job,
+                        "awaiting_transcript",
+                        result=result,
+                        at=_now() + timedelta(minutes=5),
+                        error="Субтитров нет. Запланировано распознавание речи.",
+                    )
+                    return
                 self.update_job(
                     job,
                     "empty",
@@ -331,14 +352,10 @@ class Worker:
                     error=(
                         "У выбранного ролика нет доступных субтитров."
                         if mode == "native"
-                        else "В первых пяти минутах нет доступной расшифровки."
+                        else "Нет доступной расшифровки речи автора."
                     ),
                 )
                 return
-            result["transcript_excerpt"] = {
-                "start": cues[0]["start"],
-                "end": max(cue["end"] for cue in cues),
-            }
         if not cues:
             self.update_job(
                 job,
@@ -348,17 +365,22 @@ class Worker:
                 error="Нет доступной расшифровки выбранного ролика.",
             )
             return
-        result["summary"] = self.ai.video_summary(cues, game_title=title)
+        result.pop("transcript_excerpt", None)
+        result["video_transcript"] = {"video_id": video_id, "cues": cues}
         result.pop("speech_operation", None)
         result.pop("supadata_cues", None)
         result.pop("supadata_submitting", None)
+        if not stored and not self.update_job(job, "queued", result=result):
+            return
+        result["summary"] = self.ai.video_summary(cues, game_title=title)
         self.update_job(job, "completed", result=result)
 
-    def supadata_excerpt(
+    def supadata_transcript(
         self, job: Enrichment, result: dict, client: Supadata, *, mode: str
     ) -> list[dict] | None:
         if mode == "auto" and result.get("supadata_mode") == "native" and result.get("supadata_cues") == []:
             result.pop("supadata_cues")
+            result.pop("supadata_job", None)
         if "supadata_cues" in result:
             return result["supadata_cues"]
         if "supadata_job" in result:
